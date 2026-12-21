@@ -121,7 +121,7 @@ func getPkgMgr(name string) (*PkgMgr, error) {
 		return nil, fmt.Errorf("unsupported package_manager %q (supported: %s)", name, strings.Join(names, ", "))
 	}
 	if _, err := exec.LookPath(pm.Install[0]); err != nil {
-		return nil, fmt.Errorf("package manager %q is not installed here; set package_manager in the host's .toml file", name)
+		return nil, fmt.Errorf("package manager %q is not installed here; set package_manager in the host's .conf file", name)
 	}
 	return pm, nil
 }

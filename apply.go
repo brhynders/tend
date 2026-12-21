@@ -15,6 +15,7 @@ type plan struct {
 	missing   []string // packages to install
 	svc, usvc *svcPlan // system and user systemd units
 	files     []*FileItem
+	notes     []string // files sitting in a module folder unmapped
 
 	// Tracked by an earlier apply, since dropped from the config, and still
 	// present on the system: what pruning removes.
@@ -91,7 +92,7 @@ func (a *App) buildPlan() (*plan, error) {
 		s.left = s.rm
 	}
 
-	if p.files, err = a.planFiles(cfg); err != nil {
+	if p.files, p.notes, err = a.planFiles(cfg); err != nil {
 		return nil, err
 	}
 	var dests []string
@@ -125,15 +126,6 @@ func (a *App) header(cfg *Config) {
 		mods = "modules: " + strings.Join(cfg.Modules, ", ")
 	}
 	fmt.Printf("%s  ·  host %s (%s)  ·  %s\n\n", a.Dir, a.Host, mods, cfg.PackageManager)
-}
-
-func warnUnknown(files []*FileItem) {
-	for _, f := range files {
-		if len(f.Unknown) > 0 {
-			fmt.Printf("  note: %s uses {{%s}} which is not a defined variable; left as is\n",
-				f.Rel, strings.Join(f.Unknown, "}}, {{"))
-		}
-	}
 }
 
 // apply makes the machine match the host's config.
@@ -303,7 +295,9 @@ func (a *App) apply(dry, yes, noPrune bool) error {
 	if len(changed) == 0 {
 		fmt.Printf("  %d tracked, all up to date\n", len(p.files))
 	}
-	warnUnknown(p.files)
+	for _, n := range p.notes {
+		fmt.Println("  note: " + n)
+	}
 
 	fmt.Println("Services")
 	for _, s := range p.scopes() {

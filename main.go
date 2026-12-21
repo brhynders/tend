@@ -1,5 +1,5 @@
-// tend is a small declarative system manager: packages, services, dotfiles
-// and /etc files described in TOML, applied with one command.
+// tend is a small declarative system manager: packages, services and config
+// files described in plain .conf files, applied with one command.
 package main
 
 import (
@@ -17,9 +17,9 @@ const usage = `tend - simple declarative system config
 
 Usage: tend <host> [--dry-run] [--yes] [--no-prune]
 
-Makes this machine match <host>.toml: installs its packages, copies the
-dotfiles/ and etc/ files of its modules, enables its services, and cleanly
-removes whatever an earlier run applied that is no longer in the config.
+Makes this machine match ~/tend/<host>.conf: installs its packages, copies
+its modules' files into place, enables its services, and cleanly removes
+whatever an earlier run applied that is no longer in the config.
 
   --dry-run    show what would be done, change nothing
   --yes        don't ask for confirmation
@@ -27,12 +27,29 @@ removes whatever an earlier run applied that is no longer in the config.
 
 The config lives in ~/tend:
 
-  desktop.toml          a host: modules = ["base", ...] plus its own
-                        packages, services, user_services and [variables]
-  base/                 a module
-    module.toml         packages, services, user_services, [variables]
-    dotfiles/           copied into $HOME
-    etc/                copied into /etc
+  desktop.conf          a host
+  base/                 a module: module.conf plus the files it installs
+    module.conf
+    bashrc
+    nvim/
+
+  # desktop.conf                    # base/module.conf
+  package_manager paru              packages
+  modules base gaming                 git  neovim
+                                    services
+  packages                            sshd
+    nvidia                          user_services
+                                      syncthing
+  variables                         files
+    font_size = 14                    bashrc -> ~/.bashrc
+                                      nvim   -> ~/.config/nvim
+                                    variables
+                                      font_size = 11
+
+Hosts take package_manager, modules, packages, services, user_services and
+variables. Modules take the same except package_manager, plus files. In files
+and their destinations, {{name}} is replaced by the variable's value;
+{{hostname}}, {{user}} and {{home}} are built in.
 
 What tend has applied is remembered in ~/.local/state/tend/state.json.
 `
@@ -40,9 +57,8 @@ What tend has applied is remembered in ~/.local/state/tend/state.json.
 // App holds what the run needs to know about the environment.
 type App struct {
 	Dir  string // config repository, always ~/tend
-	Host string // selects <Host>.toml
-	Home string // destination of dotfiles/
-	Etc  string // destination of etc/
+	Host string // selects <Host>.conf
+	Home string // what ~ means in file destinations
 	User string
 }
 
@@ -116,10 +132,7 @@ func newApp(host string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Dir: filepath.Join(home, "tend"), Host: host, Home: home, Etc: "/etc"}
-	if e := os.Getenv("TEND_ETC"); e != "" { // lets tests redirect /etc
-		a.Etc = e
-	}
+	a := &App{Dir: filepath.Join(home, "tend"), Host: host, Home: home}
 	if u, err := user.Current(); err == nil {
 		a.User = u.Username
 	}

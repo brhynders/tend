@@ -9,13 +9,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 var varRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
 
 // render replaces {{name}} with the variable's value. Placeholders naming an
-// unknown variable are left untouched and reported, so files that use {{ }}
-// for their own purposes survive. Binary files are never touched.
+// unknown variable are left untouched and reported; the caller treats them as
+// an error. Binary files are never touched.
 func render(data []byte, vars map[string]string) (out []byte, unknown []string) {
 	head := data
 	if len(head) > 8000 {
@@ -46,11 +47,11 @@ const (
 	stateUnreadable = "unreadable" // destination exists but needs root to read
 )
 
-// FileItem is one file in dotfiles/ or etc/ and where it goes.
+// FileItem is one file a module maps onto the system.
 type FileItem struct {
-	Rel       string // path inside the repo, e.g. base/dotfiles/.bashrc
+	Rel       string // path inside the repo, e.g. base/bashrc
 	From      string // the module that provides it
-	Overrides string // an earlier layer whose copy this one replaces
+	Overrides string // an earlier module whose copy this one replaces
 	Dest      string
 	Content   []byte // rendered
 	Link      string // symlink target when the source is a symlink
@@ -60,55 +61,103 @@ type FileItem struct {
 	Created   []string // directories write() had to create
 }
 
-// planFiles collects dotfiles/ and etc/ from every module the host uses and
-// compares each file with the system. When two modules provide the same
-// destination the later one wins.
-func (a *App) planFiles(cfg *Config) ([]*FileItem, error) {
-	byDest := map[string]*FileItem{}
-	roots := []struct {
-		name, dest string
-		keepMode   bool
-	}{
-		{"dotfiles", a.Home, false},
-		// For /etc an existing file keeps its permissions (think sudoers.d).
-		{"etc", a.Etc, true},
+// expandDest turns a destination from a files section into an absolute path:
+// {{variables}} are filled in and a leading ~ becomes the home directory.
+func (a *App) expandDest(dest string, vars map[string]string) (string, error) {
+	out, unknown := render([]byte(dest), vars)
+	if len(unknown) > 0 {
+		return "", fmt.Errorf("unknown variable {{%s}} in destination %q", unknown[0], dest)
 	}
-	for _, l := range cfg.Layers {
-		for _, r := range roots {
-			base := filepath.Join(l.Dir, r.name)
-			err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
-				if err != nil {
-					if p == base && errors.Is(err, fs.ErrNotExist) {
-						return nil
-					}
+	p := string(out)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		p = a.Home + p[1:]
+	}
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("destination %q must start with / or ~", dest)
+	}
+	return filepath.Clean(p), nil
+}
+
+// planFiles resolves every module's file mappings and compares each file
+// with the system. A mapped folder is copied file by file. When two modules
+// map to the same destination the later one wins. notes lists files that sit
+// in a module folder without being mapped.
+func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err error) {
+	byDest := map[string]*FileItem{}
+	var undefined []string
+	add := func(mod, src, dest string) error {
+		rel, _ := filepath.Rel(a.Dir, src)
+		it := &FileItem{Rel: rel, Dest: dest, From: mod}
+		if prev := byDest[dest]; prev != nil && prev.From != mod {
+			it.Overrides = prev.From
+		}
+		// Outside the home directory an existing file keeps its
+		// permissions (think /etc/sudoers.d).
+		keepMode := !strings.HasPrefix(dest, a.Home+string(filepath.Separator))
+		if err := it.load(src, cfg.Vars, keepMode); err != nil {
+			return err
+		}
+		if len(it.Unknown) > 0 {
+			undefined = append(undefined, fmt.Sprintf("%s: {{%s}}", rel, strings.Join(it.Unknown, "}}, {{")))
+		}
+		byDest[dest] = it
+		return nil
+	}
+
+	for _, m := range cfg.Files {
+		mapped := map[string]bool{moduleFile: true, ".gitkeep": true}
+		for _, fm := range m.Maps {
+			src := filepath.Join(m.Dir, fm.Src)
+			rel, _ := filepath.Rel(m.Dir, src)
+			if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == moduleFile {
+				return nil, nil, fmt.Errorf("%s: source %q must be a file or folder inside the module", fm.Where, fm.Src)
+			}
+			mapped[strings.Split(rel, string(filepath.Separator))[0]] = true
+			dest, err := a.expandDest(fm.Dest, cfg.Vars)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", fm.Where, err)
+			}
+			info, err := os.Lstat(src)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, fmt.Errorf("%s: %s does not exist in %s/", fm.Where, fm.Src, m.Name)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			if !info.IsDir() {
+				if err := add(m.Name, src, dest); err != nil {
+					return nil, nil, err
+				}
+				continue
+			}
+			err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() || d.Name() == ".gitkeep" {
 					return err
 				}
-				if d.IsDir() || d.Name() == ".gitkeep" {
-					return nil
-				}
-				rel, _ := filepath.Rel(base, p)
-				repoRel, _ := filepath.Rel(a.Dir, p)
-				it := &FileItem{Rel: repoRel, Dest: filepath.Join(r.dest, rel), From: l.Name}
-				if prev := byDest[it.Dest]; prev != nil {
-					it.Overrides = prev.From
-				}
-				if err := it.load(p, cfg.Vars, r.keepMode); err != nil {
-					return err
-				}
-				byDest[it.Dest] = it
-				return nil
+				sub, _ := filepath.Rel(src, p)
+				return add(m.Name, p, filepath.Join(dest, sub))
 			})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+		}
+		entries, _ := os.ReadDir(m.Dir)
+		for _, e := range entries {
+			if !mapped[e.Name()] {
+				notes = append(notes, fmt.Sprintf("%s/%s is not listed under files in %s/%s, so it is not applied",
+					m.Name, e.Name(), m.Name, moduleFile))
 			}
 		}
 	}
-	var items []*FileItem
+	if len(undefined) > 0 {
+		return nil, nil, fmt.Errorf("undefined variables in files (define them under variables in a module or the host):\n  %s",
+			strings.Join(undefined, "\n  "))
+	}
 	for _, it := range byDest {
 		items = append(items, it)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Dest < items[j].Dest })
-	return items, nil
+	return items, notes, nil
 }
 
 func (it *FileItem) load(src string, vars map[string]string, keepMode bool) error {

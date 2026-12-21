@@ -32,19 +32,81 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+func TestParseConf(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "module.conf")
+	write(t, path, `# a module
+packages git  neovim   # inline entries and a comment
+  ripgrep
+	fd
+
+services
+  sshd # ssh
+
+user_services
+  syncthing
+
+files
+  bashrc -> ~/.bashrc
+  my conf.d -> /etc/my conf.d
+
+variables
+  color = #1e1e2e
+  greeting = "  hi  "
+  size=11
+`)
+	c, ok, err := parseConf(path, moduleSections)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if got := strings.Join(c.Packages, ","); got != "git,neovim,ripgrep,fd" {
+		t.Errorf("packages %q", got)
+	}
+	if got := strings.Join(c.Services, ","); got != "sshd" {
+		t.Errorf("services %q", got)
+	}
+	if len(c.Files) != 2 || c.Files[1].Src != "my conf.d" || c.Files[1].Dest != "/etc/my conf.d" {
+		t.Errorf("files %+v", c.Files)
+	}
+	if c.Variables["color"] != "#1e1e2e" || c.Variables["greeting"] != "  hi  " || c.Variables["size"] != "11" {
+		t.Errorf("variables %q", c.Variables)
+	}
+
+	for content, want := range map[string]string{
+		"pakages\n  git\n":             `unknown section "pakages"`,
+		"  git\n":                      "indented line before any section",
+		"package_manager paru\n":       "unknown section", // not allowed in a module
+		"files\n  bashrc ~/.bashrc\n":  "source -> destination",
+		"variables\n  font size = 1\n": "name = value",
+	} {
+		write(t, path, content)
+		if _, _, err := parseConf(path, moduleSections); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", content, err, want)
+		}
+	}
+	write(t, path, "package_manager paru yay\n")
+	if _, _, err := parseConf(path, hostSections); err == nil || !strings.Contains(err.Error(), ":1:") {
+		t.Errorf("two managers: %v", err)
+	}
+}
+
 func TestConfigMergeAndFiles(t *testing.T) {
 	tmp := t.TempDir()
-	a := &App{Dir: filepath.Join(tmp, "repo"), Host: "box", Home: filepath.Join(tmp, "home"), Etc: filepath.Join(tmp, "etc"), User: "me"}
-	write(t, a.modulePath("base"), "packages = [\"git\", \"vim\"]\nservices = [\"sshd\"]\n[variables]\nsize = 11\ncolor = \"red\"\n")
-	// dev builds on base, and names it again via a cycle that must not loop.
-	write(t, a.modulePath("dev"), "modules = [\"base\", \"dev\"]\npackage_manager = \"dnf\"\npackages = [\"go\"]\n[variables]\ncolor = \"blue\"\n")
-	write(t, a.modulePath("unused"), "packages = [\"steam\"]\n")
-	write(t, a.hostPath(), "modules = [\"dev\"]\npackage_manager = \"apt\"\npackages = [\"vim\", \"htop\"]\n[variables]\nsize = 14\n")
-	write(t, filepath.Join(a.Dir, "base/dotfiles/.config/app/conf"), "from base\n")
-	write(t, filepath.Join(a.Dir, "dev/dotfiles/.config/app/conf"), "size={{size}} color={{color}} host={{hostname}}\n")
-	write(t, filepath.Join(a.Dir, "unused/dotfiles/.steam"), "must not be applied\n")
-	write(t, filepath.Join(a.Dir, "base/etc/app.conf"), "user={{user}}\n")
-	write(t, filepath.Join(a.Dir, "base/etc/.gitkeep"), "")
+	home := filepath.Join(tmp, "home")
+	sys := filepath.Join(tmp, "sys")
+	a := &App{Dir: filepath.Join(tmp, "repo"), Host: "box", Home: home, User: "me"}
+	write(t, a.modulePath("base"), "packages git vim\nservices sshd\nfiles\n  appconf -> ~/.config/app/conf\n  sys.conf -> {{sysdir}}/app.conf\n  nvim -> ~/.config/nvim\nvariables\n  size = 11\n  color = red\n  sysdir = "+sys+"\n")
+	// dev builds on base, and names itself via a cycle that must not loop.
+	write(t, a.modulePath("dev"), "modules base dev\npackages go\nfiles\n  conf -> ~/.config/app/conf\nvariables\n  color = blue\n")
+	write(t, a.modulePath("unused"), "packages steam\nfiles\n  steam -> ~/.steam\n")
+	write(t, a.hostPath(), "modules dev\npackage_manager apt\npackages vim htop\nvariables\n  size = 14\n")
+	write(t, filepath.Join(a.Dir, "base/appconf"), "from base\n")
+	write(t, filepath.Join(a.Dir, "base/sys.conf"), "user={{user}}\n")
+	write(t, filepath.Join(a.Dir, "base/nvim/init.lua"), "-- {{hostname}}\n")
+	write(t, filepath.Join(a.Dir, "base/nvim/lua/x.lua"), "x\n")
+	write(t, filepath.Join(a.Dir, "base/stray"), "not mapped\n")
+	write(t, filepath.Join(a.Dir, "dev/conf"), "size={{size}} color={{color}} host={{hostname}}\n")
+	write(t, filepath.Join(a.Dir, "unused/steam"), "must not be applied\n")
 
 	cfg, err := a.loadConfig()
 	if err != nil {
@@ -53,13 +115,19 @@ func TestConfigMergeAndFiles(t *testing.T) {
 	if got := strings.Join(cfg.Packages, ","); got != "git,vim,go,htop" || cfg.PackageManager != "apt" {
 		t.Errorf("packages %q, pm %q", got, cfg.PackageManager)
 	}
+	if got := strings.Join(cfg.Modules, ","); got != "base,dev" {
+		t.Errorf("modules applied: %q", got)
+	}
 
-	files, err := a.planFiles(cfg)
+	files, notes, err := a.planFiles(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 2 {
-		t.Fatalf("want 2 files, got %d", len(files))
+	if len(files) != 4 {
+		t.Fatalf("want 4 files, got %d", len(files))
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "base/stray") {
+		t.Errorf("notes = %v", notes)
 	}
 	for _, f := range files {
 		if strings.HasSuffix(f.Dest, "app/conf") && (f.From != "dev" || f.Overrides != "base") {
@@ -72,28 +140,45 @@ func TestConfigMergeAndFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, _ := os.ReadFile(filepath.Join(a.Home, ".config/app/conf"))
-	if string(got) != "size=14 color=blue host=box\n" {
-		t.Errorf("rendered %q", got)
+	for path, want := range map[string]string{
+		filepath.Join(home, ".config/app/conf"):       "size=14 color=blue host=box\n",
+		filepath.Join(home, ".config/nvim/init.lua"):  "-- box\n",
+		filepath.Join(home, ".config/nvim/lua/x.lua"): "x\n",
+		filepath.Join(sys, "app.conf"):                "user=me\n",
+	} {
+		if got, _ := os.ReadFile(path); string(got) != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
 	}
-	files, _ = a.planFiles(cfg)
+	files, _, _ = a.planFiles(cfg)
 	for _, f := range files {
 		if f.State != stateOK {
 			t.Errorf("%s: state %s after apply, want ok", f.Rel, f.State)
 		}
 	}
 
-	if got := strings.Join(cfg.Modules, ","); got != "base,dev" {
-		t.Errorf("modules applied: %q", got)
+	// A variable nobody defines stops the run instead of reaching a file.
+	write(t, filepath.Join(a.Dir, "dev/conf"), "dpi={{dpi}}\n")
+	if _, _, err := a.planFiles(cfg); err == nil || !strings.Contains(err.Error(), "{{dpi}}") {
+		t.Errorf("want undefined-variable error, got %v", err)
 	}
-	// Required variables: a list in a module must be satisfied by the host.
-	write(t, a.modulePath("base"), "variables = [\"size\", \"dpi\"]\n")
-	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "dpi") {
-		t.Errorf("want missing-variable error for dpi, got %v", err)
-	}
-	write(t, a.modulePath("base"), "pakages = []\n")
-	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "pakages") {
-		t.Errorf("want unknown-key error, got %v", err)
+	write(t, filepath.Join(a.Dir, "dev/conf"), "ok\n")
+
+	for mapping, want := range map[string]string{
+		"missing -> ~/.x":        "does not exist",
+		"../base/appconf -> ~/x": "inside the module",
+		"module.conf -> ~/x":     "inside the module",
+		"conf -> relative/path":  "must start with / or ~",
+		"conf -> ~/{{nope}}":     "unknown variable {{nope}}",
+	} {
+		write(t, a.modulePath("dev"), "files\n  "+mapping+"\n")
+		cfg, err := a.loadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := a.planFiles(cfg); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", mapping, err, want)
+		}
 	}
 }
 
@@ -203,17 +288,21 @@ func TestMissingModuleAndHost(t *testing.T) {
 		t.Errorf("empty dir: %v", err)
 	}
 	write(t, a.modulePath("base"), "")
-	write(t, filepath.Join(tmp, "laptop.toml"), "")
+	write(t, filepath.Join(tmp, "laptop.conf"), "")
 	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "hosts there: laptop") {
 		t.Errorf("unknown host should list the others: %v", err)
 	}
-	write(t, a.hostPath(), "modules = [\"base\", \"gaming\"]\n")
+	write(t, a.hostPath(), "modules base gaming\n")
 	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), `no module "gaming"`) || !strings.Contains(err.Error(), "base") {
 		t.Errorf("missing module: %v", err)
 	}
-	write(t, a.hostPath(), "modules = [\"../x\"]\n")
+	write(t, a.hostPath(), "modules ../x\n")
 	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "invalid module name") {
 		t.Errorf("bad name: %v", err)
+	}
+	write(t, a.hostPath(), "files\n  a -> ~/a\n")
+	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "unknown section") {
+		t.Errorf("files in a host: %v", err)
 	}
 	a.Host = "../etc/passwd"
 	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "invalid host name") {
