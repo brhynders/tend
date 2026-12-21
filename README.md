@@ -121,6 +121,14 @@ Syncing is plain git. If you want shortcuts:
     alias tend-push='git -C ~/tend add -A && git -C ~/tend commit -m update && git -C ~/tend push'
     alias tend-pull='git -C ~/tend pull --rebase'
 
+## Bash edition
+
+`tend.sh` is the same tool as a single bash script, for Arch only (pacman,
+paru, yay): same config format, same flags, same output. Copy it anywhere on
+your `PATH`; it needs bash 5 and the usual coreutils. It keeps its state as
+plain text lists in `~/.local/state/tend/bash/`, separate from the Go
+binary's `state.json`, so pick one of the two per machine.
+
 ## What a run does
 
 1. Installs the packages that are missing.
