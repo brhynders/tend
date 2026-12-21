@@ -13,10 +13,10 @@ import (
 
 // ---- init ----
 
-const sampleConfig = `# tend config shared by every machine.
-# Per-machine additions and variable values go in hosts/<hostname>.toml.
-
-%s
+const sampleModule = `# A module is a reusable group: packages, services and variables here, plus
+# the files in this folder's dotfiles/ (-> $HOME) and etc/ (-> /etc).
+# Hosts switch modules on with  modules = ["base", ...]  in their host.toml.
+# Add more folders next to this one: modules/development/, modules/gaming/, ...
 
 packages = [
     # "git",
@@ -34,7 +34,10 @@ user_services = [
     # "syncthing",
 ]
 
-# Values written as {{name}} inside files under dotfiles/ and etc/.
+# A module can build on others:
+# modules = ["other"]
+
+# Values written as {{name}} inside files under any dotfiles/ or etc/.
 # Set defaults here and override them per host. {{hostname}}, {{user}} and
 # {{home}} are always available.
 # (Use  variables = ["name", ...]  instead to force every host to set them.)
@@ -42,7 +45,12 @@ user_services = [
 # font_size = "11"
 `
 
-const sampleHost = `# Settings for the machine named %q. Lists are added to config.toml's.
+const sampleHost = `# The machine named %q: which modules it uses, plus anything only it needs.
+# Files only this machine should get go in dotfiles/ and etc/ next to this file.
+
+modules = ["base"]
+
+%s
 
 packages = [
 ]
@@ -50,6 +58,10 @@ packages = [
 services = [
 ]
 
+user_services = [
+]
+
+# Override module variables for this machine.
 [variables]
 # font_size = "14"
 `
@@ -65,10 +77,10 @@ func (a *App) cmdInit() error {
 		}
 	}
 	files := []struct{ path, content string }{
-		{"config.toml", fmt.Sprintf(sampleConfig, pmLine)},
-		{filepath.Join("hosts", a.Host+".toml"), fmt.Sprintf(sampleHost, a.Host)},
-		{filepath.Join("dotfiles", ".gitkeep"), ""},
-		{filepath.Join("etc", ".gitkeep"), ""},
+		{filepath.Join("modules", "base", "module.toml"), sampleModule},
+		{filepath.Join("modules", "base", "dotfiles", ".gitkeep"), ""},
+		{filepath.Join("modules", "base", "etc", ".gitkeep"), ""},
+		{filepath.Join("hosts", a.Host, "host.toml"), fmt.Sprintf(sampleHost, a.Host, pmLine)},
 	}
 	for _, f := range files {
 		p := filepath.Join(a.Dir, f.path)
@@ -95,11 +107,59 @@ func (a *App) cmdInit() error {
 		return err
 	}
 	sf.Default = a.Dir
+	if a.hostFrom == "--host" { // an explicit choice at init is worth keeping
+		sf.Repos[a.Dir].Host = a.Host
+	}
 	if err := a.saveState(sf); err != nil {
 		return err
 	}
 	fmt.Printf("\nConfig repo ready in %s\n", a.Dir)
-	fmt.Println("Next: edit config.toml, `tend capture` to see what this machine has, `tend apply` to apply.")
+	fmt.Printf("Next: edit modules/base/module.toml and hosts/%s/host.toml, `tend capture` to see what this machine has, `tend apply` to apply.\n", a.Host)
+	return nil
+}
+
+// ---- host ----
+
+func (a *App) cmdHost(name string, unset bool) error {
+	sf, repo, err := a.loadState()
+	if err != nil {
+		return err
+	}
+	switch {
+	case unset:
+		repo.Host = ""
+		if err := a.saveState(sf); err != nil {
+			return err
+		}
+		a.hostFrom = ""
+		if err := a.resolveHost(); err != nil {
+			return err
+		}
+		fmt.Printf("Back to the default: host %s (%s)\n", a.Host, a.hostFrom)
+	case name != "":
+		if _, err := os.Stat(filepath.Join(a.Dir, "hosts", name, "host.toml")); err != nil {
+			return fmt.Errorf("no hosts/%s/host.toml (hosts/ has: %s); create it with `tend --host %s init`",
+				name, strings.Join(a.hostNames(), ", "), name)
+		}
+		repo.Host = name
+		if err := a.saveState(sf); err != nil {
+			return err
+		}
+		fmt.Printf("This machine now uses hosts/%s/. Run `tend status` to see what that changes.\n", name)
+	default:
+		fmt.Printf("%s  (%s)\n\n", a.Host, a.hostFrom)
+		found := false
+		for _, n := range a.hostNames() {
+			mark := "  "
+			if n == a.Host {
+				mark, found = "* ", true
+			}
+			fmt.Println(mark + n)
+		}
+		if !found {
+			fmt.Printf("\nThere is no hosts/%s/host.toml yet: `tend host NAME` to use one above, or `tend init` to create it.\n", a.Host)
+		}
+	}
 	return nil
 }
 
@@ -202,7 +262,7 @@ func (a *App) buildPlan(full bool) (*plan, error) {
 		}
 	}
 
-	if p.files, err = a.planFiles(cfg.Vars); err != nil {
+	if p.files, err = a.planFiles(cfg); err != nil {
 		return nil, err
 	}
 	var dests []string
@@ -231,11 +291,11 @@ func (p *plan) changedFiles() []*FileItem {
 }
 
 func (a *App) header(cfg *Config) {
-	host := "hosts/" + a.Host + ".toml"
-	if !cfg.HostExists {
-		host += " (not found, using config.toml only)"
+	mods := "no modules"
+	if len(cfg.Modules) > 0 {
+		mods = "modules: " + strings.Join(cfg.Modules, ", ")
 	}
-	fmt.Printf("%s  ·  host %s  ·  %s\n\n", a.Dir, host, cfg.PackageManager)
+	fmt.Printf("%s  ·  host %s (%s)  ·  %s\n\n", a.Dir, a.Host, mods, cfg.PackageManager)
 }
 
 func warnUnknown(files []*FileItem) {
@@ -491,7 +551,11 @@ func (a *App) cmdStatus() error {
 		if f.State == stateUnreadable {
 			label = "unknown"
 		}
-		fmt.Printf("  %-9s %s\n", label, f.Dest)
+		from := f.From
+		if f.Overrides != "" {
+			from += ", replaces " + f.Overrides + "'s"
+		}
+		fmt.Printf("  %-9s %s  (%s)\n", label, f.Dest, from)
 	}
 	for _, f := range p.rmFiles {
 		fmt.Printf("  %-9s %s  (dropped from config, will be deleted)\n", "-", f)
@@ -519,7 +583,7 @@ func (a *App) cmdDiff(paths []string) error {
 	if err != nil {
 		return err
 	}
-	files, err := a.planFiles(cfg.Vars)
+	files, err := a.planFiles(cfg)
 	if err != nil {
 		return err
 	}
@@ -594,7 +658,7 @@ func showDiff(f *FileItem) error {
 
 // ---- capture / add ----
 
-func (a *App) cmdCapture(write, global, pkgs, svcs bool) error {
+func (a *App) cmdCapture(write bool, module string, pkgs, svcs bool) error {
 	p, err := a.buildPlan(true)
 	if err != nil {
 		return err
@@ -615,8 +679,11 @@ func (a *App) cmdCapture(write, global, pkgs, svcs bool) error {
 		}
 	}
 	target := p.cfg.HostPath
-	if global {
-		target = a.configPath()
+	if module != "" {
+		target = a.modulePath(module)
+		if _, err := os.Stat(target); err != nil {
+			return fmt.Errorf("no module %q (modules/ has: %s)", module, strings.Join(a.moduleNames(), ", "))
+		}
 	}
 	total := 0
 	for _, key := range []string{"packages", "services", "user_services"} {
@@ -638,10 +705,10 @@ func (a *App) cmdCapture(write, global, pkgs, svcs bool) error {
 	}
 	rel, _ := filepath.Rel(a.Dir, target)
 	if !write {
-		fmt.Printf("\nRe-run with --write to append these to %s (add --global for config.toml).\n", rel)
+		fmt.Printf("\nRe-run with --write to append these to %s (or --module NAME to put them in a module).\n", rel)
 		return nil
 	}
-	header := fmt.Sprintf("# Settings for the machine named %q. Lists are added to config.toml's.\n\n", a.Host)
+	header := fmt.Sprintf("# The machine named %q.\n\n", a.Host)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
@@ -654,10 +721,28 @@ func (a *App) cmdCapture(write, global, pkgs, svcs bool) error {
 	return nil
 }
 
-func (a *App) cmdAdd(paths []string, force bool) error {
+func (a *App) cmdAdd(paths []string, force bool, module string) error {
 	cfg, err := a.loadConfig()
 	if err != nil {
 		return err
+	}
+	// Where new files go: the named module, else this host's own folder.
+	layerDir := filepath.Dir(a.hostPath())
+	if module != "" {
+		layerDir = filepath.Dir(a.modulePath(module))
+		if _, err := os.Stat(a.modulePath(module)); err != nil {
+			return fmt.Errorf("no module %q (modules/ has: %s)", module, strings.Join(a.moduleNames(), ", "))
+		}
+	}
+	// A file that is already managed is updated where it lives, so `add`
+	// never creates a second copy that shadows a module's.
+	files, err := a.planFiles(cfg)
+	if err != nil {
+		return err
+	}
+	managed := map[string]string{}
+	for _, f := range files {
+		managed[f.Dest] = filepath.Join(a.Dir, f.Rel)
 	}
 	for _, p := range paths {
 		abs, err := filepath.Abs(p)
@@ -679,7 +764,13 @@ func (a *App) cmdAdd(paths []string, force bool) error {
 				fmt.Printf("  skipped   %s (not a regular file)\n", sys)
 				return nil
 			}
-			return a.addFile(sys, info.Mode().Perm(), cfg.Vars, force)
+			dst := managed[sys]
+			if dst == "" || module != "" {
+				if dst, err = a.repoPathFor(sys, layerDir); err != nil {
+					return err
+				}
+			}
+			return a.addFile(sys, dst, info.Mode().Perm(), cfg.Vars, force)
 		})
 		if err != nil {
 			return err
@@ -688,11 +779,7 @@ func (a *App) cmdAdd(paths []string, force bool) error {
 	return nil
 }
 
-func (a *App) addFile(sys string, mode fs.FileMode, vars map[string]string, force bool) error {
-	dst, err := a.repoPathFor(sys)
-	if err != nil {
-		return err
-	}
+func (a *App) addFile(sys, dst string, mode fs.FileMode, vars map[string]string, force bool) error {
 	rel, _ := filepath.Rel(a.Dir, dst)
 	data, err := readMaybeSudo(sys)
 	if err != nil {

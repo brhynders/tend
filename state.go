@@ -16,6 +16,7 @@ import (
 // packages, services and files that were in the config at the last apply.
 // Anything here that later disappears from the config gets removed.
 type RepoState struct {
+	Host         string   `json:"host,omitempty"` // set by `tend host`; overrides the hostname
 	Packages     []string `json:"packages"`
 	Services     []string `json:"services"`
 	UserServices []string `json:"user_services"`

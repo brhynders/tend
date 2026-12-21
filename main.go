@@ -16,9 +16,9 @@ const usage = `tend - simple declarative system config
 Usage: tend [--dir DIR] [--host NAME] <command> [flags] [args]
 
 Commands:
-  init [dir]          create a config repo (git, config.toml, hosts/, dotfiles/, etc/)
+  init [dir]          create a config repo (git, a base module, this host)
                       in ~/tend, or in dir; the location is remembered
-  apply               install packages, copy dotfiles/ and etc/, enable services
+  apply               install packages, copy dotfiles/ and etc/ files, enable services
         --dry-run       show what would be done, change nothing
         --yes           don't ask for confirmation in the package manager
         --no-prune      keep things that were removed from the config (see below)
@@ -26,16 +26,22 @@ Commands:
   diff [path...]      show content diffs for files that would change
   capture             list installed packages / enabled services missing from the config
         --write         append them to the host file
-        --global        with --write: append to config.toml instead
+        --module NAME   with --write: append to that module instead
         --packages      only packages
         --services      only services
-  add <path...>       copy files from $HOME or /etc into dotfiles/ or etc/
+  add <path...>       copy files from $HOME or /etc into this host's folder
+        --module NAME   put them in modules/NAME/ instead
         --force         overwrite a repo file even if it contains {{variables}}
+  host [name]         show which host this machine is, or set it (saved for this machine)
+        --unset         go back to using the machine's hostname
   push [message]      git add -A, commit, push
   pull                git pull --rebase
 
 Config directory: --dir, else $TEND_DIR, else the current directory if it has
-a config.toml, else wherever the last init put it, else ~/tend.
+a hosts/ folder, else wherever the last init put it, else ~/tend.
+
+Host: --host, else $TEND_HOST, else the name saved by "tend host NAME", else
+the machine's hostname. It selects hosts/<name>/.
 
 apply remembers the packages, services and files it has applied (in
 ~/.local/state/tend/state.json). When one of them is later deleted from the
@@ -50,12 +56,13 @@ are never removed.
 // App holds everything the commands need to know about the environment.
 type App struct {
 	Dir  string // config repository
-	Host string // name used to pick hosts/<Host>.toml
+	Host string // name used to pick hosts/<Host>/
 	Home string // destination of dotfiles/
 	Etc  string // destination of etc/
 	User string
 
-	dirChosen bool // Dir came from --dir or $TEND_DIR
+	dirChosen bool   // Dir came from --dir or $TEND_DIR
+	hostFrom  string // where Host came from, for display
 }
 
 func main() {
@@ -112,6 +119,9 @@ func run(args []string) error {
 			// existing repo the lookup happened to find.
 			app.Dir = filepath.Join(app.Home, "tend")
 		}
+		if err := app.resolveHost(); err != nil { // the repo may have changed
+			return err
+		}
 		return app.cmdInit()
 	case "apply":
 		dry := fs.Bool("dry-run", false, "")
@@ -134,7 +144,7 @@ func run(args []string) error {
 		return app.cmdDiff(pos)
 	case "capture":
 		write := fs.Bool("write", false, "")
-		globalFile := fs.Bool("global", false, "")
+		module := fs.String("module", "", "")
 		pkgs := fs.Bool("packages", false, "")
 		svcs := fs.Bool("services", false, "")
 		if _, err := parseFlags(fs, rest); err != nil {
@@ -143,9 +153,10 @@ func run(args []string) error {
 		if !*pkgs && !*svcs {
 			*pkgs, *svcs = true, true
 		}
-		return app.cmdCapture(*write, *globalFile, *pkgs, *svcs)
+		return app.cmdCapture(*write, *module, *pkgs, *svcs)
 	case "add":
 		force := fs.Bool("force", false, "")
+		module := fs.String("module", "", "")
 		pos, err := parseFlags(fs, rest)
 		if err != nil {
 			return err
@@ -153,7 +164,7 @@ func run(args []string) error {
 		if len(pos) == 0 {
 			return fmt.Errorf("add: give at least one path")
 		}
-		return app.cmdAdd(pos, *force)
+		return app.cmdAdd(pos, *force, *module)
 	case "push":
 		pos, err := parseFlags(fs, rest)
 		if err != nil {
@@ -164,6 +175,17 @@ func run(args []string) error {
 			msg = pos[0]
 		}
 		return app.cmdPush(msg)
+	case "host":
+		unset := fs.Bool("unset", false, "")
+		pos, err := parseFlags(fs, rest)
+		if err != nil {
+			return err
+		}
+		name := ""
+		if len(pos) > 0 {
+			name = pos[0]
+		}
+		return app.cmdHost(name, *unset)
 	case "pull":
 		if _, err := parseFlags(fs, rest); err != nil {
 			return err
@@ -202,13 +224,11 @@ func newApp(dir, host string) (*App, error) {
 	if u, err := user.Current(); err == nil {
 		a.User = u.Username
 	}
-	if a.Host == "" {
-		a.Host = os.Getenv("TEND_HOST")
-	}
-	if a.Host == "" {
-		if a.Host, err = os.Hostname(); err != nil {
-			return nil, err
-		}
+	switch {
+	case a.Host != "":
+		a.hostFrom = "--host"
+	case os.Getenv("TEND_HOST") != "":
+		a.Host, a.hostFrom = os.Getenv("TEND_HOST"), "$TEND_HOST"
 	}
 	if a.Dir == "" {
 		a.Dir = os.Getenv("TEND_DIR")
@@ -216,7 +236,7 @@ func newApp(dir, host string) (*App, error) {
 	a.dirChosen = a.Dir != ""
 	if a.Dir == "" {
 		a.Dir = filepath.Join(home, "tend")
-		if _, err := os.Stat("config.toml"); err == nil {
+		if st, err := os.Stat("hosts"); err == nil && st.IsDir() {
 			a.Dir = "."
 		} else if sf, _, err := a.loadState(); err == nil && sf.Default != "" {
 			a.Dir = sf.Default
@@ -225,5 +245,21 @@ func newApp(dir, host string) (*App, error) {
 	if a.Dir, err = filepath.Abs(a.Dir); err != nil {
 		return nil, err
 	}
-	return a, nil
+	return a, a.resolveHost()
+}
+
+// resolveHost settles which hosts/<name>/ this machine uses, unless
+// --host or $TEND_HOST already said: the name saved by `tend host` for this
+// repo, else the machine's hostname.
+func (a *App) resolveHost() error {
+	if a.hostFrom == "--host" || a.hostFrom == "$TEND_HOST" {
+		return nil
+	}
+	if _, repo, err := a.loadState(); err == nil && repo.Host != "" {
+		a.Host, a.hostFrom = repo.Host, "saved by `tend host`"
+		return nil
+	}
+	name, err := os.Hostname()
+	a.Host, a.hostFrom = name, "this machine's hostname"
+	return err
 }

@@ -50,19 +50,23 @@ const (
 
 // FileItem is one file in dotfiles/ or etc/ and where it goes.
 type FileItem struct {
-	Rel     string // path inside the repo, e.g. dotfiles/.bashrc
-	Dest    string
-	Content []byte // rendered
-	Link    string // symlink target when the source is a symlink
-	Mode    fs.FileMode
-	State   string
-	Unknown []string // {{names}} that matched no variable
-	Created []string // directories write() had to create
+	Rel       string // path inside the repo, e.g. modules/base/dotfiles/.bashrc
+	From      string // the module that provides it, or "host"
+	Overrides string // an earlier layer whose copy this one replaces
+	Dest      string
+	Content   []byte // rendered
+	Link      string // symlink target when the source is a symlink
+	Mode      fs.FileMode
+	State     string
+	Unknown   []string // {{names}} that matched no variable
+	Created   []string // directories write() had to create
 }
 
-// planFiles walks dotfiles/ and etc/ and compares each file with the system.
-func (a *App) planFiles(vars map[string]string) ([]*FileItem, error) {
-	var items []*FileItem
+// planFiles collects dotfiles/ and etc/ from every layer (modules, then the
+// host) and compares each file with the system. When two layers provide the
+// same destination the later one wins.
+func (a *App) planFiles(cfg *Config) ([]*FileItem, error) {
+	byDest := map[string]*FileItem{}
 	roots := []struct {
 		name, dest string
 		keepMode   bool
@@ -71,31 +75,41 @@ func (a *App) planFiles(vars map[string]string) ([]*FileItem, error) {
 		// For /etc an existing file keeps its permissions (think sudoers.d).
 		{"etc", a.Etc, true},
 	}
-	for _, r := range roots {
-		base := filepath.Join(a.Dir, r.name)
-		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if p == base && errors.Is(err, fs.ErrNotExist) {
+	for _, l := range cfg.Layers {
+		for _, r := range roots {
+			base := filepath.Join(l.Dir, r.name)
+			err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					if p == base && errors.Is(err, fs.ErrNotExist) {
+						return nil
+					}
+					return err
+				}
+				if d.IsDir() || d.Name() == ".gitkeep" {
 					return nil
 				}
-				return err
-			}
-			if d.IsDir() || d.Name() == ".gitkeep" {
+				rel, _ := filepath.Rel(base, p)
+				repoRel, _ := filepath.Rel(a.Dir, p)
+				it := &FileItem{Rel: repoRel, Dest: filepath.Join(r.dest, rel), From: l.Name}
+				if prev := byDest[it.Dest]; prev != nil {
+					it.Overrides = prev.From
+				}
+				if err := it.load(p, cfg.Vars, r.keepMode); err != nil {
+					return err
+				}
+				byDest[it.Dest] = it
 				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
-			rel, _ := filepath.Rel(base, p)
-			it := &FileItem{Rel: filepath.Join(r.name, rel), Dest: filepath.Join(r.dest, rel)}
-			if err := it.load(p, vars, r.keepMode); err != nil {
-				return err
-			}
-			items = append(items, it)
-			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Rel < items[j].Rel })
+	var items []*FileItem
+	for _, it := range byDest {
+		items = append(items, it)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Dest < items[j].Dest })
 	return items, nil
 }
 
@@ -234,11 +248,11 @@ func readMaybeSudo(path string) ([]byte, error) {
 	return data, err
 }
 
-// repoPathFor maps a system path to its place in the repo.
-func (a *App) repoPathFor(abs string) (string, error) {
+// repoPathFor maps a system path to its place inside a module or host folder.
+func (a *App) repoPathFor(abs, layerDir string) (string, error) {
 	for _, r := range []struct{ root, name string }{{a.Etc, "etc"}, {a.Home, "dotfiles"}} {
 		if rel, ok := strings.CutPrefix(abs, r.root+string(filepath.Separator)); ok {
-			return filepath.Join(a.Dir, r.name, rel), nil
+			return filepath.Join(layerDir, r.name, rel), nil
 		}
 	}
 	return "", fmt.Errorf("%s is not under %s or %s", abs, a.Home, a.Etc)

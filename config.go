@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,30 +12,59 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// rawFile is the on-disk shape of both config.toml and hosts/<host>.toml.
+// rawFile is the on-disk shape of both modules/<name>/module.toml and
+// hosts/<host>/host.toml.
 type rawFile struct {
+	Modules        []string `toml:"modules"`
 	PackageManager string   `toml:"package_manager"`
 	Packages       []string `toml:"packages"`
 	Services       []string `toml:"services"`
 	UserServices   []string `toml:"user_services"`
-	// Either a table of name = default, or (config.toml only) a list of
-	// names that every host must give a value.
+	// Either a table of name = default, or (modules only) a list of names
+	// that the host must give a value.
 	Variables any `toml:"variables"`
 }
 
-// Config is config.toml merged with the host file.
+// Config is the host file merged with every module it enables.
 type Config struct {
+	Modules        []string // in the order they were applied
 	PackageManager string
 	Packages       []string
 	Services       []string
 	UserServices   []string
 	Vars           map[string]string
 	HostPath       string
-	HostExists     bool
+	// Layers are the folders that contribute dotfiles/ and etc/: each
+	// module in order, then the host. A later layer's file replaces an
+	// earlier one with the same destination.
+	Layers []layer
 }
 
-func (a *App) configPath() string { return filepath.Join(a.Dir, "config.toml") }
-func (a *App) hostPath() string   { return filepath.Join(a.Dir, "hosts", a.Host+".toml") }
+type layer struct {
+	Name string // module name, or "host"
+	Dir  string
+}
+
+func (a *App) hostPath() string { return filepath.Join(a.Dir, "hosts", a.Host, "host.toml") }
+func (a *App) modulePath(name string) string {
+	return filepath.Join(a.Dir, "modules", name, "module.toml")
+}
+
+// folderNames lists the folders matched by a glob for their config file,
+// e.g. modules/*/module.toml -> the module names.
+func folderNames(pattern string) []string {
+	matches, _ := filepath.Glob(pattern)
+	var names []string
+	for _, m := range matches {
+		names = append(names, filepath.Base(filepath.Dir(m)))
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (a *App) hostNames() []string {
+	return folderNames(filepath.Join(a.Dir, "hosts", "*", "host.toml"))
+}
 
 func readTOML(path string) (*rawFile, bool, error) {
 	var f rawFile
@@ -53,56 +83,97 @@ func readTOML(path string) (*rawFile, bool, error) {
 	return &f, true, nil
 }
 
+// moduleNames lists the modules that exist in the repo.
+func (a *App) moduleNames() []string {
+	return folderNames(a.modulePath("*"))
+}
+
 func (a *App) loadConfig() (*Config, error) {
-	base, ok, err := readTOML(a.configPath())
+	host, ok, err := readTOML(a.hostPath())
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("no config.toml in %s (run `tend init`, or point --dir / $TEND_DIR at your config)", a.Dir)
-	}
-	host, hostOK, err := readTOML(a.hostPath())
-	if err != nil {
-		return nil, err
+		if _, err := os.Stat(filepath.Join(a.Dir, "hosts")); err != nil {
+			return nil, fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
+		}
+		return nil, fmt.Errorf("no hosts/%s/host.toml in %s: run `tend init` to create it, or pick one with `tend host`", a.Host, a.Dir)
 	}
 
 	c := &Config{
-		PackageManager: "pacman",
-		Packages:       merge(base.Packages, host.Packages),
-		Services:       merge(base.Services, host.Services),
-		UserServices:   merge(base.UserServices, host.UserServices),
-		Vars:           map[string]string{"hostname": a.Host, "user": a.User, "home": a.Home},
-		HostPath:       a.hostPath(),
-		HostExists:     hostOK,
+		Vars:     map[string]string{"hostname": a.Host, "user": a.User, "home": a.Home},
+		HostPath: a.hostPath(),
 	}
-	if base.PackageManager != "" {
-		c.PackageManager = base.PackageManager
-	}
-	if host.PackageManager != "" {
-		c.PackageManager = host.PackageManager
+	var required []string
+	seen := map[string]bool{}
+
+	// add merges one file into the config. Later files add to the lists and
+	// override variables.
+	add := func(f *rawFile, path string, isHost bool) error {
+		c.Packages = merge(c.Packages, f.Packages)
+		c.Services = merge(c.Services, f.Services)
+		c.UserServices = merge(c.UserServices, f.UserServices)
+		if f.PackageManager != "" && (isHost || c.PackageManager == "") {
+			c.PackageManager = f.PackageManager
+		}
+		switch v := f.Variables.(type) {
+		case nil:
+		case []any:
+			if isHost {
+				return fmt.Errorf("%s: variables must be a [variables] table of name = value", path)
+			}
+			for _, n := range v {
+				s, ok := n.(string)
+				if !ok {
+					return fmt.Errorf("%s: variables list must contain names (strings)", path)
+				}
+				required = append(required, s)
+			}
+		default:
+			return addVars(c.Vars, v, path)
+		}
+		return nil
 	}
 
-	var required []string
-	switch v := base.Variables.(type) {
-	case nil:
-	case []any:
-		for _, n := range v {
-			s, ok := n.(string)
-			if !ok {
-				return nil, fmt.Errorf("%s: variables list must contain names (strings)", a.configPath())
+	var load func(name, from string) error
+	load = func(name, from string) error {
+		if seen[name] {
+			return nil // already applied; also stops include cycles
+		}
+		seen[name] = true
+		if name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+			return fmt.Errorf("%s: invalid module name %q", from, name)
+		}
+		path := a.modulePath(name)
+		m, ok, err := readTOML(path)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%s: no module %q (modules/ has: %s)", from, name, strings.Join(a.moduleNames(), ", "))
+		}
+		for _, dep := range m.Modules { // what a module builds on comes first
+			if err := load(dep, path); err != nil {
+				return err
 			}
-			required = append(required, s)
 		}
-	default:
-		if err := addVars(c.Vars, v, a.configPath()); err != nil {
+		c.Modules = append(c.Modules, name)
+		c.Layers = append(c.Layers, layer{name, filepath.Dir(path)})
+		return add(m, path, false)
+	}
+	for _, name := range host.Modules {
+		if err := load(name, a.hostPath()); err != nil {
 			return nil, err
 		}
 	}
-	if host.Variables != nil {
-		if err := addVars(c.Vars, host.Variables, a.hostPath()); err != nil {
-			return nil, err
-		}
+	if err := add(host, a.hostPath(), true); err != nil {
+		return nil, err
 	}
+	c.Layers = append(c.Layers, layer{"host", filepath.Dir(a.hostPath())})
+	if c.PackageManager == "" {
+		c.PackageManager = "pacman"
+	}
+
 	var unset []string
 	for _, n := range required {
 		if _, ok := c.Vars[n]; !ok {
@@ -112,7 +183,7 @@ func (a *App) loadConfig() (*Config, error) {
 	if len(unset) > 0 {
 		sort.Strings(unset)
 		return nil, fmt.Errorf("no value for variable(s) %s: set them under [variables] in %s",
-			strings.Join(unset, ", "), a.hostPath())
+			strings.Join(merge(unset), ", "), a.hostPath())
 	}
 	return c, nil
 }
