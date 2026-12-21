@@ -22,6 +22,9 @@ import (
 //	files
 //	  bashrc -> ~/.bashrc
 //
+//	templates                # like files, with {{variables}} filled in
+//	  kitty.conf -> ~/.config/kitty/kitty.conf
+//
 //	variables
 //	  font_size = 14
 //
@@ -39,15 +42,17 @@ type confFile struct {
 	Files          []fileMap
 }
 
-// fileMap is one "source -> destination" line of a module's files section.
+// fileMap is one "source -> destination" line of a module's files or
+// templates section.
 type fileMap struct {
 	Src, Dest string
+	Template  bool   // from templates: fill in {{variables}}
 	Where     string // file:line, for error messages
 }
 
 var (
 	hostSections   = []string{"package_manager", "modules", "packages", "services", "user_services", "variables"}
-	moduleSections = []string{"modules", "packages", "services", "user_services", "files", "variables"}
+	moduleSections = []string{"modules", "packages", "services", "user_services", "files", "templates", "variables"}
 	varNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 )
 
@@ -104,13 +109,13 @@ func parseConf(path string, allowed []string) (*confFile, bool, error) {
 				value = value[1 : len(value)-1] // quotes keep surrounding spaces
 			}
 			c.Variables[name] = value
-		case "files":
+		case "files", "templates":
 			src, dest, ok := strings.Cut(body, "->")
 			src, dest = strings.TrimSpace(src), strings.TrimSpace(dest)
 			if !ok || src == "" || dest == "" {
 				return fail("expected  source -> destination")
 			}
-			c.Files = append(c.Files, fileMap{src, dest, fmt.Sprintf("%s:%d", path, n+1)})
+			c.Files = append(c.Files, fileMap{src, dest, section == "templates", fmt.Sprintf("%s:%d", path, n+1)})
 		default:
 			if i := strings.Index(" "+body, " #"); i >= 0 {
 				body = body[:max(i-1, 0)] // trailing comment

@@ -95,9 +95,9 @@ func TestConfigMergeAndFiles(t *testing.T) {
 	home := filepath.Join(tmp, "home")
 	sys := filepath.Join(tmp, "sys")
 	a := &App{Dir: filepath.Join(tmp, "repo"), Host: "box", Home: home, User: "me"}
-	write(t, a.modulePath("base"), "packages git vim\nservices sshd\nfiles\n  appconf -> ~/.config/app/conf\n  sys.conf -> {{sysdir}}/app.conf\n  nvim -> ~/.config/nvim\nvariables\n  size = 11\n  color = red\n  sysdir = "+sys+"\n")
+	write(t, a.modulePath("base"), "packages git vim\nservices sshd\nfiles\n  appconf -> ~/.config/app/conf\n  nvim -> ~/.config/nvim\ntemplates\n  sys.conf -> {{sysdir}}/app.conf\nvariables\n  size = 11\n  color = red\n  sysdir = "+sys+"\n")
 	// dev builds on base, and names itself via a cycle that must not loop.
-	write(t, a.modulePath("dev"), "modules base dev\npackages go\nfiles\n  conf -> ~/.config/app/conf\nvariables\n  color = blue\n")
+	write(t, a.modulePath("dev"), "modules base dev\npackages go\ntemplates\n  conf -> ~/.config/app/conf\nvariables\n  color = blue\n")
 	write(t, a.modulePath("unused"), "packages steam\nfiles\n  steam -> ~/.steam\n")
 	write(t, a.hostPath(), "modules dev\npackage_manager apt\npackages vim htop\nvariables\n  size = 14\n")
 	write(t, filepath.Join(a.Dir, "base/appconf"), "from base\n")
@@ -142,7 +142,7 @@ func TestConfigMergeAndFiles(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		filepath.Join(home, ".config/app/conf"):       "size=14 color=blue host=box\n",
-		filepath.Join(home, ".config/nvim/init.lua"):  "-- box\n",
+		filepath.Join(home, ".config/nvim/init.lua"):  "-- {{hostname}}\n", // files are copied as they are,
 		filepath.Join(home, ".config/nvim/lua/x.lua"): "x\n",
 		filepath.Join(sys, "app.conf"):                "user=me\n",
 	} {

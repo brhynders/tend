@@ -85,7 +85,7 @@ func (a *App) expandDest(dest string, vars map[string]string) (string, error) {
 func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err error) {
 	byDest := map[string]*FileItem{}
 	var undefined []string
-	add := func(mod, src, dest string) error {
+	add := func(mod, src, dest string, tmpl bool) error {
 		rel, _ := filepath.Rel(a.Dir, src)
 		it := &FileItem{Rel: rel, Dest: dest, From: mod}
 		if prev := byDest[dest]; prev != nil && prev.From != mod {
@@ -94,7 +94,7 @@ func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err err
 		// Outside the home directory an existing file keeps its
 		// permissions (think /etc/sudoers.d).
 		keepMode := !strings.HasPrefix(dest, a.Home+string(filepath.Separator))
-		if err := it.load(src, cfg.Vars, keepMode); err != nil {
+		if err := it.load(src, cfg.Vars, keepMode, tmpl); err != nil {
 			return err
 		}
 		if len(it.Unknown) > 0 {
@@ -125,7 +125,7 @@ func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err err
 				return nil, nil, err
 			}
 			if !info.IsDir() {
-				if err := add(m.Name, src, dest); err != nil {
+				if err := add(m.Name, src, dest, fm.Template); err != nil {
 					return nil, nil, err
 				}
 				continue
@@ -135,7 +135,7 @@ func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err err
 					return err
 				}
 				sub, _ := filepath.Rel(src, p)
-				return add(m.Name, p, filepath.Join(dest, sub))
+				return add(m.Name, p, filepath.Join(dest, sub), fm.Template)
 			})
 			if err != nil {
 				return nil, nil, err
@@ -144,13 +144,13 @@ func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err err
 		entries, _ := os.ReadDir(m.Dir)
 		for _, e := range entries {
 			if !mapped[e.Name()] {
-				notes = append(notes, fmt.Sprintf("%s/%s is not listed under files in %s/%s, so it is not applied",
+				notes = append(notes, fmt.Sprintf("%s/%s is not listed under files or templates in %s/%s, so it is not applied",
 					m.Name, e.Name(), m.Name, moduleFile))
 			}
 		}
 	}
 	if len(undefined) > 0 {
-		return nil, nil, fmt.Errorf("undefined variables in files (define them under variables in a module or the host):\n  %s",
+		return nil, nil, fmt.Errorf("undefined variables in templates (define them under variables in a module or the host):\n  %s",
 			strings.Join(undefined, "\n  "))
 	}
 	for _, it := range byDest {
@@ -160,7 +160,7 @@ func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err err
 	return items, notes, nil
 }
 
-func (it *FileItem) load(src string, vars map[string]string, keepMode bool) error {
+func (it *FileItem) load(src string, vars map[string]string, keepMode, tmpl bool) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -189,7 +189,10 @@ func (it *FileItem) load(src string, vars map[string]string, keepMode bool) erro
 	if err != nil {
 		return err
 	}
-	it.Content, it.Unknown = render(data, vars)
+	it.Content = data // files are copied as they are
+	if tmpl {
+		it.Content, it.Unknown = render(data, vars)
+	}
 	it.Mode = info.Mode().Perm()
 
 	switch {

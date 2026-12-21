@@ -12,7 +12,7 @@ TEND_DIR=$HOME/tend
 STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/tend/bash
 MODULE_FILE=module.conf
 HOST_SECTIONS="package_manager modules packages services user_services variables"
-MODULE_SECTIONS="modules packages services user_services files variables"
+MODULE_SECTIONS="modules packages services user_services files templates variables"
 
 # Never removed, whether dropped from the config or dragged along by a removal.
 PROTECTED=(base filesystem glibc bash coreutils util-linux shadow pam sudo
@@ -52,14 +52,17 @@ The config lives in ~/tend:
   variables                         files
     font_size = 14                    bashrc -> ~/.bashrc
                                       nvim   -> ~/.config/nvim
+                                    templates
+                                      kitty.conf -> ~/.config/kitty/kitty.conf
                                     variables
                                       font_size = 11
 
 Hosts take package_manager (pacman, paru or yay), modules, packages,
 services, user_services and variables. Modules take the same except
-package_manager, plus files. In files and their destinations, {{name}} is
-replaced by the variable's value; {{hostname}}, {{user}} and {{home}} are
-built in.
+package_manager, plus files and templates, both lists of
+source -> destination. Files are copied as they are. Templates work the same,
+with {{name}} replaced by the variable's value; {{hostname}}, {{user}} and
+{{home}} are built in. Destinations may use variables in both.
 EOF
 }
 
@@ -135,7 +138,7 @@ parse_conf() {
 	local -a words
 	F_PM=""
 	F_MODULES=() F_PACKAGES=() F_SERVICES=() F_USER_SERVICES=()
-	F_VAR_NAMES=() F_VAR_VALUES=() F_SRC=() F_DEST=() F_WHERE=()
+	F_VAR_NAMES=() F_VAR_VALUES=() F_SRC=() F_DEST=() F_WHERE=() F_TPL=()
 	while IFS= read -r line || [[ -n $line ]]; do
 		n=$((n + 1))
 		line=${line%$'\r'}
@@ -167,7 +170,7 @@ parse_conf() {
 			F_VAR_NAMES+=("$name")
 			F_VAR_VALUES+=("$value")
 			;;
-		files)
+		files | templates)
 			[[ $body == *'->'* ]] || die "$path:$n: expected  source -> destination"
 			trim "${body%%->*}"
 			src=$REPLY
@@ -177,6 +180,7 @@ parse_conf() {
 			F_SRC+=("$src")
 			F_DEST+=("$dest")
 			F_WHERE+=("$path:$n")
+			F_TPL+=("$section")
 			;;
 		*)
 			body=" $body"
@@ -218,7 +222,7 @@ names_in() { # names_in GLOB-SUFFIX: comma list in REPLY
 
 declare -A SEEN_MODULE=() VARS=()
 MODULES=() PACKAGES=() SERVICES=() USER_SERVICES=()
-MAP_MOD=() MAP_SRC=() MAP_DEST=() MAP_WHERE=()
+MAP_MOD=() MAP_SRC=() MAP_DEST=() MAP_WHERE=() MAP_TPL=()
 PM=pacman
 
 # load_module NAME FROM: merge a module, after the modules it builds on.
@@ -236,7 +240,7 @@ load_module() {
 	# Copy before recursing: parse_conf reuses the F_* variables.
 	local -a deps=("${F_MODULES[@]}") pkgs=("${F_PACKAGES[@]}") svcs=("${F_SERVICES[@]}")
 	local -a usvcs=("${F_USER_SERVICES[@]}") vn=("${F_VAR_NAMES[@]}") vv=("${F_VAR_VALUES[@]}")
-	local -a src=("${F_SRC[@]}") dest=("${F_DEST[@]}") where=("${F_WHERE[@]}")
+	local -a src=("${F_SRC[@]}") dest=("${F_DEST[@]}") where=("${F_WHERE[@]}") tpl=("${F_TPL[@]}")
 	for d in "${deps[@]}"; do load_module "$d" "$path"; done
 	MODULES+=("$name")
 	PACKAGES+=("${pkgs[@]}")
@@ -248,6 +252,7 @@ load_module() {
 		MAP_SRC+=("${src[i]}")
 		MAP_DEST+=("${dest[i]}")
 		MAP_WHERE+=("${where[i]}")
+		MAP_TPL+=("${tpl[i]}")
 	done
 }
 
@@ -316,9 +321,9 @@ is_binary() { # contains a NUL byte
 declare -A DEST_SRC=() DEST_MOD=() DEST_OVR=() DEST_TMP=() DEST_MODE=() DEST_LINK=() DEST_STATE=()
 DESTS=() NOTES=() UNDEF_REPORT=()
 
-# add_file MODULE SRC DEST: register one file and work out its state.
+# add_file MODULE SRC DEST KIND: register one file and work out its state.
 add_file() {
-	local mod=$1 src=$2 dest=$3 content tmp mode cur
+	local mod=$1 src=$2 dest=$3 kind=$4 content tmp mode cur
 	if [[ -n ${DEST_MOD[$dest]+x} && ${DEST_MOD[$dest]} != "$mod" ]]; then
 		DEST_OVR[$dest]=${DEST_MOD[$dest]}
 	fi
@@ -339,8 +344,8 @@ add_file() {
 		return 0
 	fi
 
-	tmp=$src # binary files are installed as they are
-	if ! is_binary "$src"; then
+	tmp=$src # files, and binary templates, are installed as they are
+	if [[ $kind == templates ]] && ! is_binary "$src"; then
 		content=$(
 			cat "$src"
 			printf x
@@ -406,10 +411,10 @@ plan_files() {
 		if [[ -d $dir/$src && ! -L $dir/$src ]]; then
 			while IFS= read -r -d '' p; do
 				sub=${p#"$dir/$src"/}
-				add_file "$mod" "$p" "$dest/$sub"
+				add_file "$mod" "$p" "$dest/$sub" "${MAP_TPL[i]}"
 			done < <(find "$dir/$src" \( -type f -o -type l \) ! -name .gitkeep -print0 | sort -z)
 		else
-			add_file "$mod" "$dir/$src" "$dest"
+			add_file "$mod" "$dir/$src" "$dest" "${MAP_TPL[i]}"
 		fi
 	done
 
@@ -426,13 +431,13 @@ plan_files() {
 			[[ -e $p || -L $p ]] || continue
 			e=${p##*/}
 			if [[ -z ${mapped[$e]+x} ]]; then
-				NOTES+=("$mod/$e is not listed under files in $mod/$MODULE_FILE, so it is not applied")
+				NOTES+=("$mod/$e is not listed under files or templates in $mod/$MODULE_FILE, so it is not applied")
 			fi
 		done
 	done
 
 	if ((${#UNDEF_REPORT[@]})); then
-		printf 'tend: undefined variables in files (define them under variables in a module or the host):\n' >&2
+		printf 'tend: undefined variables in templates (define them under variables in a module or the host):\n' >&2
 		printf '  %s\n' "${UNDEF_REPORT[@]}" >&2
 		exit 1
 	fi
