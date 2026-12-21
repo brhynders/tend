@@ -94,6 +94,16 @@ func (a *App) moduleNames() []string {
 }
 
 func (a *App) loadConfig() (*Config, error) {
+	if a.Host == "" {
+		if len(a.moduleNames()) == 0 {
+			return nil, fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
+		}
+		hint := ""
+		if names := a.hostNames(); len(names) > 0 {
+			hint = " (hosts here: " + strings.Join(names, ", ") + ")"
+		}
+		return nil, fmt.Errorf("this machine has no host set: run `tend host NAME`%s", hint)
+	}
 	host, ok, err := readTOML(a.hostPath())
 	if err != nil {
 		return nil, err
@@ -102,7 +112,7 @@ func (a *App) loadConfig() (*Config, error) {
 		if len(a.hostNames())+len(a.moduleNames()) == 0 {
 			return nil, fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
 		}
-		return nil, fmt.Errorf("no %s.toml in %s: run `tend init` to create it, or pick one with `tend host`", a.Host, a.Dir)
+		return nil, fmt.Errorf("no %s.toml in %s: `tend host %s` creates it, or pick another host", a.Host, a.Dir, a.Host)
 	}
 
 	c := &Config{

@@ -15,7 +15,7 @@ import (
 
 const sampleModule = `# A module is a reusable group: packages, services and variables here, plus
 # the files in this folder's dotfiles/ (-> $HOME) and etc/ (-> /etc).
-# Hosts switch modules on with  modules = ["base", ...]  in <hostname>.toml.
+# Hosts switch modules on with  modules = ["base", ...]  in <host>.toml.
 # Add more folders next to this one: development/, gaming/, ... each with a
 # module.toml.
 
@@ -66,7 +66,9 @@ user_services = [
 # font_size = "14"
 `
 
-func (a *App) cmdInit() error {
+// hostFileContent is a starter host file, with the package manager filled in
+// when this machine clearly is not a pacman system.
+func hostFileContent(name string) string {
 	pmLine := `# package_manager = "pacman"   # pacman (default), paru, yay, apt, dnf`
 	if _, err := exec.LookPath("pacman"); err != nil {
 		for _, alt := range []struct{ bin, name string }{{"apt-get", "apt"}, {"dnf", "dnf"}} {
@@ -76,11 +78,14 @@ func (a *App) cmdInit() error {
 			}
 		}
 	}
+	return fmt.Sprintf(sampleHost, name, pmLine)
+}
+
+func (a *App) cmdInit() error {
 	files := []struct{ path, content string }{
 		{filepath.Join("base", "module.toml"), sampleModule},
 		{filepath.Join("base", "dotfiles", ".gitkeep"), ""},
 		{filepath.Join("base", "etc", ".gitkeep"), ""},
-		{a.Host + ".toml", fmt.Sprintf(sampleHost, a.Host, pmLine)},
 	}
 	for _, f := range files {
 		p := filepath.Join(a.Dir, f.path)
@@ -111,11 +116,11 @@ func (a *App) cmdInit() error {
 		return err
 	}
 	fmt.Printf("\nConfig repo ready in %s\n", a.Dir)
-	if a.hostFrom == "--host" {
-		// Creating a host file for another machine must not switch this one.
-		fmt.Printf("To make this machine use %s.toml: tend host %s\n", a.Host, a.Host)
+	if a.Host == "" {
+		fmt.Println("Next: name this machine with `tend host NAME` (creates NAME.toml), then edit base/module.toml.")
+	} else {
+		fmt.Printf("Next: edit base/module.toml and %s.toml, `tend capture` to see what this machine has, `tend apply` to apply.\n", a.Host)
 	}
-	fmt.Printf("Next: edit base/module.toml and %s.toml, `tend capture` to see what this machine has, `tend apply` to apply.\n", a.Host)
 	return nil
 }
 
@@ -132,33 +137,41 @@ func (a *App) cmdHost(name string, unset bool) error {
 		if err := a.saveState(sf); err != nil {
 			return err
 		}
-		a.hostFrom = ""
-		if err := a.resolveHost(); err != nil {
-			return err
-		}
-		fmt.Printf("Back to the default: host %s (%s)\n", a.Host, a.hostFrom)
+		fmt.Println("This machine has no host set now. Set one with `tend host NAME`.")
 	case name != "":
-		if _, err := os.Stat(filepath.Join(a.Dir, name+".toml")); err != nil {
-			return fmt.Errorf("no %s.toml (hosts here: %s); create it with `tend --host %s init`",
-				name, strings.Join(a.hostNames(), ", "), name)
+		if strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+			return fmt.Errorf("invalid host name %q", name)
+		}
+		if len(a.moduleNames()) == 0 {
+			return fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
+		}
+		path := filepath.Join(a.Dir, name+".toml")
+		if _, err := os.Stat(path); err != nil {
+			if err := os.WriteFile(path, []byte(hostFileContent(name)), 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("  created  %s.toml\n", name)
 		}
 		repo.Host = name
 		if err := a.saveState(sf); err != nil {
 			return err
 		}
-		fmt.Printf("This machine now uses %s.toml. Run `tend status` to see what that changes.\n", name)
+		fmt.Printf("This machine is now %q and uses %s.toml. Run `tend status` to see what that means here.\n", name, name)
 	default:
-		fmt.Printf("%s  (%s)\n\n", a.Host, a.hostFrom)
-		found := false
-		for _, n := range a.hostNames() {
-			mark := "  "
-			if n == a.Host {
-				mark, found = "* ", true
-			}
-			fmt.Println(mark + n)
+		if a.Host == "" {
+			fmt.Println("No host set for this machine. Set one with `tend host NAME`.")
+		} else {
+			fmt.Printf("%s  (%s)\n", a.Host, a.hostFrom)
 		}
-		if !found {
-			fmt.Printf("\nThere is no %s.toml yet: `tend host NAME` to use one above, or `tend init` to create it.\n", a.Host)
+		if names := a.hostNames(); len(names) > 0 {
+			fmt.Println()
+			for _, n := range names {
+				mark := "  "
+				if n == a.Host {
+					mark = "* "
+				}
+				fmt.Println(mark + n)
+			}
 		}
 	}
 	return nil
@@ -836,7 +849,10 @@ func (a *App) cmdPush(msg string) error {
 		return err
 	}
 	if msg == "" {
-		msg = "tend: update from " + a.Host
+		msg = "tend: update"
+		if a.Host != "" {
+			msg += " from " + a.Host
+		}
 	}
 	if err := runShown(a.git("add", "-A")...); err != nil {
 		return err

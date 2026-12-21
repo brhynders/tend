@@ -23,7 +23,7 @@ dotfiles and `/etc` files described in TOML, kept in a git repo.
         module.toml
         dotfiles/.config/MangoHud/MangoHud.conf
 
-Every `.toml` file in the root is a host, named after the machine. Every
+Every `.toml` file in the root is a host; you choose the names. Every
 folder with a `module.toml` is a module. Anything else in the repo is ignored.
 
 ```toml
@@ -62,22 +62,22 @@ Files under a `dotfiles/` or `etc/` folder are copied over their destination, wi
 The repo is looked up as: `--dir`, `$TEND_DIR`, the current directory if it
 has modules in it, the directory of the last `tend init`, then `~/tend`.
 
-The host is picked as: `--host`, `$TEND_HOST`, the name saved with
-`tend host NAME`, then the machine's hostname. Use `tend host NAME` when the
-hostname doesn't match a host file (or to share one host file between
-machines); `tend --host NAME apply` overrides it for one run.
+Each machine is told once which host it is: `tend host NAME`. That is saved
+on the machine (not in the repo) and creates `NAME.toml` if it doesn't exist
+yet. The OS hostname is never used. `tend --host NAME apply` or `$TEND_HOST`
+override the saved name for one run.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `tend init [dir]` | Create the repo in `~/tend` or `dir`: git, a `base` module, this machine's host file |
+| `tend init [dir]` | Create the repo in `~/tend` or `dir`: git and a `base` module. Follow with `tend host NAME` |
 | `tend apply` | Install missing packages, write files, enable services. `--dry-run`, `--yes`, `--no-prune` |
 | `tend status` | Show what differs between the config and this machine |
 | `tend diff [path...]` | Show content diffs for files `apply` would write |
 | `tend capture` | List installed packages / enabled services not in the config. `--write` appends them to the host file (`--module NAME`: that module); `--packages` / `--services` to limit |
 | `tend add <path...>` | Copy files from `$HOME` or `/etc` into a module (`--module NAME`; optional when the host uses only one). A file that is already managed is updated where it lives |
-| `tend host [name]` | Show which host this machine is, or set it. Saved per machine; `--unset` goes back to the hostname |
+| `tend host [name]` | Show which host this machine is, or set it (creating `name.toml` if needed). Saved per machine; `--unset` forgets it |
 | `tend push [message]` | `git add -A`, commit (default message if none), push |
 | `tend pull` | `git pull --rebase --autostash` |
 

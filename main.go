@@ -16,7 +16,7 @@ const usage = `tend - simple declarative system config
 Usage: tend [--dir DIR] [--host NAME] <command> [flags] [args]
 
 Commands:
-  init [dir]          create a config repo (git, a base module, this host)
+  init [dir]          create a config repo (git and a base module)
                       in ~/tend, or in dir; the location is remembered
   apply               install packages, copy dotfiles/ and etc/ files, enable services
         --dry-run       show what would be done, change nothing
@@ -32,16 +32,17 @@ Commands:
   add <path...>       copy files from $HOME or /etc into a module's dotfiles/ or etc/
         --module NAME   which module (needed when the host uses more than one)
         --force         overwrite a repo file even if it contains {{variables}}
-  host [name]         show which host this machine is, or set it (saved for this machine)
-        --unset         go back to using the machine's hostname
+  host [name]         show which host this machine is, or set it (saved for this
+                      machine; creates NAME.toml if it does not exist)
+        --unset         forget the saved host
   push [message]      git add -A, commit, push
   pull                git pull --rebase
 
 Config directory: --dir, else $TEND_DIR, else the current directory if it has
 modules, else wherever the last init put it, else ~/tend.
 
-Host: --host, else $TEND_HOST, else the name saved by "tend host NAME", else
-the machine's hostname. It selects <name>.toml.
+Host: you name each machine once with "tend host NAME"; that selects
+NAME.toml. --host or $TEND_HOST override it for one run.
 
 apply remembers the packages, services and files it has applied (in
 ~/.local/state/tend/state.json). When one of them is later deleted from the
@@ -248,18 +249,16 @@ func newApp(dir, host string) (*App, error) {
 	return a, a.resolveHost()
 }
 
-// resolveHost settles which <name>.toml this machine uses, unless
-// --host or $TEND_HOST already said: the name saved by `tend host` for this
-// repo, else the machine's hostname.
+// resolveHost settles which <name>.toml this machine uses, unless --host or
+// $TEND_HOST already said: the name saved by `tend host` for this repo. There
+// is deliberately no fallback to the OS hostname; an unset host stays empty.
 func (a *App) resolveHost() error {
 	if a.hostFrom == "--host" || a.hostFrom == "$TEND_HOST" {
 		return nil
 	}
+	a.Host, a.hostFrom = "", ""
 	if _, repo, err := a.loadState(); err == nil && repo.Host != "" {
 		a.Host, a.hostFrom = repo.Host, "saved by `tend host`"
-		return nil
 	}
-	name, err := os.Hostname()
-	a.Host, a.hostFrom = name, "this machine's hostname"
-	return err
+	return nil
 }
