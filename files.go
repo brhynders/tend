@@ -144,13 +144,13 @@ func (a *App) planFiles(cfg *Config) (items []*FileItem, notes []string, err err
 		entries, _ := os.ReadDir(m.Dir)
 		for _, e := range entries {
 			if !mapped[e.Name()] {
-				notes = append(notes, fmt.Sprintf("%s/%s is not listed under files or templates in %s/%s, so it is not applied",
+				notes = append(notes, fmt.Sprintf("%s/%s is not listed under files in %s/%s, so it is not applied",
 					m.Name, e.Name(), m.Name, moduleFile))
 			}
 		}
 	}
 	if len(undefined) > 0 {
-		return nil, nil, fmt.Errorf("undefined variables in templates (define them under variables in a module or the host):\n  %s",
+		return nil, nil, fmt.Errorf("undefined variables in => templates (define them under variables in a module or the host):\n  %s",
 			strings.Join(undefined, "\n  "))
 	}
 	for _, it := range byDest {

@@ -51,9 +51,7 @@ files
   bashrc      -> ~/.bashrc
   nvim        -> ~/.config/nvim          # a folder is copied file by file
   pacman.conf -> /etc/pacman.conf
-
-templates                 # like files, with {{variables}} filled in
-  kitty.conf  -> ~/.config/kitty/kitty.conf
+  kitty.conf  => ~/.config/kitty/kitty.conf   # => fills in {{variables}}
 
 variables
   font_size = 11
@@ -74,7 +72,7 @@ variables
 
 **The format.** A line starting in the first column opens a section; entries
 follow it on the same line or indented on the lines below. `#` starts a
-comment, except inside `variables`, `files` and `templates`, where it only does so at the
+comment, except inside `variables` and `files`, where it only does so at the
 start of a line (values like `#89b4fa` are common).
 
 | Section | In | Entries |
@@ -84,25 +82,24 @@ start of a line (values like `#89b4fa` are common).
 | `packages` | hosts, modules | package names |
 | `services` | hosts, modules | systemd system units |
 | `user_services` | hosts, modules | systemd user units |
-| `files` | modules | `source -> destination`, copied as is |
-| `templates` | modules | `source -> destination`, with variables filled in |
+| `files` | modules | `source -> destination` (copied as is) or `source => destination` (template) |
 | `variables` | hosts, modules | `name = value` |
 
 A host gets everything from the modules it lists, in that order, then its
 own entries. Lists add up (duplicates are fine). For variables the later
 value wins, so a host overrides its modules.
 
-**Files and templates.** The source is a file or folder in the module; the destination is
+**Files.** The source is a file or folder in the module; the destination is
 an absolute path or starts with `~`. Only what is listed is installed (tend
 notes anything else it finds in a module folder), and only `module.conf` is
 special, so other `.conf` files are ordinary files. When two modules map to
 the same destination the later one wins.
 
-**Variables.** Anything under `files` is copied byte for byte, whatever it
-contains. Under `templates`, `{{name}}` in the file is replaced by the
+**Variables.** A file mapped with `->` is copied byte for byte, whatever it
+contains. Mapped with `=>` it is a template: `{{name}}` in the file is replaced by the
 variable's value; `{{hostname}}` (the host you passed), `{{user}}` and
 `{{home}}` are built in, and a `{{name}}` that nothing defines stops the run
-before anything is changed. Destinations may use variables in both sections.
+before anything is changed. Destinations may use variables with either arrow.
 
 **Services.** `services` and `user_services` only switch units on; list the
 package that ships the unit in `packages`. Names are systemd unit names:

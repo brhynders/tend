@@ -12,7 +12,7 @@ TEND_DIR=$HOME/tend
 STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/tend/bash
 MODULE_FILE=module.conf
 HOST_SECTIONS="package_manager modules packages services user_services variables"
-MODULE_SECTIONS="modules packages services user_services files templates variables"
+MODULE_SECTIONS="modules packages services user_services files variables"
 
 # Never removed, whether dropped from the config or dragged along by a removal.
 PROTECTED=(base filesystem glibc bash coreutils util-linux shadow pam sudo
@@ -52,17 +52,16 @@ The config lives in ~/tend:
   variables                         files
     font_size = 14                    bashrc -> ~/.bashrc
                                       nvim   -> ~/.config/nvim
-                                    templates
-                                      kitty.conf -> ~/.config/kitty/kitty.conf
+                                      kitty.conf => ~/.config/kitty/kitty.conf
                                     variables
                                       font_size = 11
 
 Hosts take package_manager (pacman, paru or yay), modules, packages,
 services, user_services and variables. Modules take the same except
-package_manager, plus files and templates, both lists of
-source -> destination. Files are copied as they are. Templates work the same,
-with {{name}} replaced by the variable's value; {{hostname}}, {{user}} and
-{{home}} are built in. Destinations may use variables in both.
+package_manager, plus files: source -> destination copies the file as it is,
+source => destination treats it as a template and replaces {{name}} by the
+variable's value. {{hostname}}, {{user}} and {{home}} are built in.
+Destinations may use variables either way.
 EOF
 }
 
@@ -134,7 +133,7 @@ confirm() {
 
 # parse_conf PATH ALLOWED_SECTIONS: fills the F_* variables from one file.
 parse_conf() {
-	local path=$1 allowed=$2 line body section="" n=0 name value src dest seen_pm=0
+	local path=$1 allowed=$2 line body section="" n=0 name value src dest kind seen_pm=0
 	local -a words
 	F_PM=""
 	F_MODULES=() F_PACKAGES=() F_SERVICES=() F_USER_SERVICES=()
@@ -170,17 +169,21 @@ parse_conf() {
 			F_VAR_NAMES+=("$name")
 			F_VAR_VALUES+=("$value")
 			;;
-		files | templates)
-			[[ $body == *'->'* ]] || die "$path:$n: expected  source -> destination"
-			trim "${body%%->*}"
+		files) # the first arrow splits the line: -> copies, => is a template
+			[[ $body =~ ^([^=-]|=[^>]|-[^>])*([-=])\> ]] ||
+				die "$path:$n: expected  source -> destination  (or => for a template)"
+			kind=files
+			if [[ ${BASH_REMATCH[2]} == "=" ]]; then kind=templates; fi
+			trim "${BASH_REMATCH[0]%??}"
 			src=$REPLY
-			trim "${body#*->}"
+			trim "${body:${#BASH_REMATCH[0]}}"
 			dest=$REPLY
-			[[ -n $src && -n $dest ]] || die "$path:$n: expected  source -> destination"
+			[[ -n $src && -n $dest ]] ||
+				die "$path:$n: expected  source -> destination  (or => for a template)"
 			F_SRC+=("$src")
 			F_DEST+=("$dest")
 			F_WHERE+=("$path:$n")
-			F_TPL+=("$section")
+			F_TPL+=("$kind")
 			;;
 		*)
 			body=" $body"
@@ -431,13 +434,13 @@ plan_files() {
 			[[ -e $p || -L $p ]] || continue
 			e=${p##*/}
 			if [[ -z ${mapped[$e]+x} ]]; then
-				NOTES+=("$mod/$e is not listed under files or templates in $mod/$MODULE_FILE, so it is not applied")
+				NOTES+=("$mod/$e is not listed under files in $mod/$MODULE_FILE, so it is not applied")
 			fi
 		done
 	done
 
 	if ((${#UNDEF_REPORT[@]})); then
-		printf 'tend: undefined variables in templates (define them under variables in a module or the host):\n' >&2
+		printf 'tend: undefined variables in => templates (define them under variables in a module or the host):\n' >&2
 		printf '  %s\n' "${UNDEF_REPORT[@]}" >&2
 		exit 1
 	fi

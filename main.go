@@ -43,17 +43,15 @@ The config lives in ~/tend:
   variables                         files
     font_size = 14                    bashrc -> ~/.bashrc
                                       nvim   -> ~/.config/nvim
-                                    templates
-                                      kitty.conf -> ~/.config/kitty/kitty.conf
+                                      kitty.conf => ~/.config/kitty/kitty.conf
                                     variables
                                       font_size = 11
 
 Hosts take package_manager, modules, packages, services, user_services and
-variables. Modules take the same except package_manager, plus files and
-templates, both lists of source -> destination. Files are copied
-as they are. Templates work the same, with {{name}} replaced by the variable's
-value; {{hostname}}, {{user}} and {{home}} are built in. Destinations may use
-variables in both.
+variables. Modules take the same except package_manager, plus files:
+source -> destination copies the file as it is, source => destination treats
+it as a template and replaces {{name}} by the variable's value. {{hostname}},
+{{user}} and {{home}} are built in. Destinations may use variables either way.
 
 What tend has applied is remembered in ~/.local/state/tend/state.json.
 `

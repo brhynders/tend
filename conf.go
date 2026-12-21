@@ -20,10 +20,8 @@ import (
 //	  neovim  ripgrep      # several per line is fine
 //
 //	files
-//	  bashrc -> ~/.bashrc
-//
-//	templates                # like files, with {{variables}} filled in
-//	  kitty.conf -> ~/.config/kitty/kitty.conf
+//	  bashrc     -> ~/.bashrc                    # copied as it is
+//	  kitty.conf => ~/.config/kitty/kitty.conf   # {{variables}} filled in
 //
 //	variables
 //	  font_size = 14
@@ -42,17 +40,16 @@ type confFile struct {
 	Files          []fileMap
 }
 
-// fileMap is one "source -> destination" line of a module's files or
-// templates section.
+// fileMap is one "source -> destination" line of a module's files section.
 type fileMap struct {
 	Src, Dest string
-	Template  bool   // from templates: fill in {{variables}}
+	Template  bool   // written with =>: fill in {{variables}}
 	Where     string // file:line, for error messages
 }
 
 var (
 	hostSections   = []string{"package_manager", "modules", "packages", "services", "user_services", "variables"}
-	moduleSections = []string{"modules", "packages", "services", "user_services", "files", "templates", "variables"}
+	moduleSections = []string{"modules", "packages", "services", "user_services", "files", "variables"}
 	varNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 )
 
@@ -109,13 +106,22 @@ func parseConf(path string, allowed []string) (*confFile, bool, error) {
 				value = value[1 : len(value)-1] // quotes keep surrounding spaces
 			}
 			c.Variables[name] = value
-		case "files", "templates":
-			src, dest, ok := strings.Cut(body, "->")
+		case "files":
+			// The first arrow splits the line: -> copies, => is a template.
+			i, j := strings.Index(body, "->"), strings.Index(body, "=>")
+			tmpl := j >= 0 && (i < 0 || j < i)
+			if tmpl {
+				i = j
+			}
+			ok, src, dest := i >= 0, "", ""
+			if ok {
+				src, dest = body[:i], body[i+2:]
+			}
 			src, dest = strings.TrimSpace(src), strings.TrimSpace(dest)
 			if !ok || src == "" || dest == "" {
-				return fail("expected  source -> destination")
+				return fail("expected  source -> destination  (or => for a template)")
 			}
-			c.Files = append(c.Files, fileMap{src, dest, section == "templates", fmt.Sprintf("%s:%d", path, n+1)})
+			c.Files = append(c.Files, fileMap{src, dest, tmpl, fmt.Sprintf("%s:%d", path, n+1)})
 		default:
 			if i := strings.Index(" "+body, " #"); i >= 0 {
 				body = body[:max(i-1, 0)] // trailing comment
