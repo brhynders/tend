@@ -3,7 +3,12 @@
 Declarative system config without the ceremony: packages, systemd services,
 dotfiles and `/etc` files described in TOML, kept in a git repo.
 
-    go install github.com/brhynders/tend@latest     # or, in a clone: go build -o tend .
+    # prebuilt binary (rebuilt on every push to main; use tend-linux-arm64 on ARM)
+    curl -fLo tend https://github.com/brhynders/tend/releases/latest/download/tend-linux-amd64
+    chmod +x tend && sudo mv tend /usr/local/bin/
+
+    # or from source
+    go install github.com/brhynders/tend@latest
 
 ## Layout
 
