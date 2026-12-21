@@ -50,8 +50,8 @@ const (
 
 // FileItem is one file in dotfiles/ or etc/ and where it goes.
 type FileItem struct {
-	Rel       string // path inside the repo, e.g. modules/base/dotfiles/.bashrc
-	From      string // the module that provides it, or "host"
+	Rel       string // path inside the repo, e.g. base/dotfiles/.bashrc
+	From      string // the module that provides it
 	Overrides string // an earlier layer whose copy this one replaces
 	Dest      string
 	Content   []byte // rendered
@@ -62,9 +62,9 @@ type FileItem struct {
 	Created   []string // directories write() had to create
 }
 
-// planFiles collects dotfiles/ and etc/ from every layer (modules, then the
-// host) and compares each file with the system. When two layers provide the
-// same destination the later one wins.
+// planFiles collects dotfiles/ and etc/ from every module the host uses and
+// compares each file with the system. When two modules provide the same
+// destination the later one wins.
 func (a *App) planFiles(cfg *Config) ([]*FileItem, error) {
 	byDest := map[string]*FileItem{}
 	roots := []struct {
@@ -248,7 +248,7 @@ func readMaybeSudo(path string) ([]byte, error) {
 	return data, err
 }
 
-// repoPathFor maps a system path to its place inside a module or host folder.
+// repoPathFor maps a system path to its place inside a module folder.
 func (a *App) repoPathFor(abs, layerDir string) (string, error) {
 	for _, r := range []struct{ root, name string }{{a.Etc, "etc"}, {a.Home, "dotfiles"}} {
 		if rel, ok := strings.CutPrefix(abs, r.root+string(filepath.Separator)); ok {

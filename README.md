@@ -13,21 +13,21 @@ dotfiles and `/etc` files described in TOML, kept in a git repo.
 ## Layout
 
     ~/tend/                       (or wherever you ran `tend init <dir>`)
-      modules/
-        base/
-          module.toml             packages, services, variables
-          dotfiles/               mirrors $HOME  (dotfiles/.bashrc -> ~/.bashrc)
-          etc/                    mirrors /etc   (etc/pacman.conf -> /etc/pacman.conf)
-        gaming/
-          module.toml
-          dotfiles/.config/MangoHud/MangoHud.conf
-      hosts/
-        desktop/
-          host.toml               the modules it uses + its own extras
-          dotfiles/  etc/         files only this machine gets (optional)
+      desktop.toml                a host: the modules it uses + its own extras
+      laptop.toml
+      base/                       a module
+        module.toml               packages, services, variables
+        dotfiles/                 mirrors $HOME  (dotfiles/.bashrc -> ~/.bashrc)
+        etc/                      mirrors /etc   (etc/pacman.conf -> /etc/pacman.conf)
+      gaming/
+        module.toml
+        dotfiles/.config/MangoHud/MangoHud.conf
+
+Every `.toml` file in the root is a host, named after the machine. Every
+folder with a `module.toml` is a module. Anything else in the repo is ignored.
 
 ```toml
-# modules/base/module.toml
+# base/module.toml
 packages = ["git", "neovim", "openssh"]
 services = ["sshd"]               # system units: sudo systemctl enable --now
 user_services = ["syncthing"]     # your units:   systemctl --user enable --now
@@ -35,10 +35,10 @@ user_services = ["syncthing"]     # your units:   systemctl --user enable --now
 [variables]                       # defaults; or  variables = ["a", "b"]  to
 font_size = "11"                  # require every host to set them
 
-# modules/gaming/module.toml
+# gaming/module.toml
 packages = ["steam", "gamemode"]
 
-# hosts/desktop/host.toml
+# desktop.toml
 modules = ["base", "gaming"]
 package_manager = "paru"          # optional: pacman (default), paru, yay, apt, dnf
 packages = ["nvidia"]             # only this machine
@@ -47,9 +47,10 @@ font_size = "14"                  # overrides the module's default
 ```
 
 A host gets everything from the modules it lists, in that order, then its
-own: packages, services, variables and files. Lists add up (duplicates are
-fine). For variables and for files with the same destination the later one
-wins, so a host overrides its modules. A module can build on others with its
+own packages, services and variables. Lists add up (duplicates are fine). For
+variables the later value wins, so a host overrides its modules. Files live
+only in modules; when two modules provide the same destination the later one
+wins. For a file only one machine should get, make a small module for it. A module can build on others with its
 own `modules = [...]`. Taking a module off a host removes what only that
 module brought in, files included, on the next apply.
 
@@ -59,23 +60,23 @@ Files under a `dotfiles/` or `etc/` folder are copied over their destination, wi
 (with a note), and binary files are copied untouched.
 
 The repo is looked up as: `--dir`, `$TEND_DIR`, the current directory if it
-has a `hosts/` folder, the directory of the last `tend init`, then `~/tend`.
+has modules in it, the directory of the last `tend init`, then `~/tend`.
 
 The host is picked as: `--host`, `$TEND_HOST`, the name saved with
 `tend host NAME`, then the machine's hostname. Use `tend host NAME` when the
-hostname doesn't match a folder in `hosts/` (or to share one host between
+hostname doesn't match a host file (or to share one host file between
 machines); `tend --host NAME apply` overrides it for one run.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `tend init [dir]` | Create the repo in `~/tend` or `dir`: git, a `base` module, this machine's host folder |
+| `tend init [dir]` | Create the repo in `~/tend` or `dir`: git, a `base` module, this machine's host file |
 | `tend apply` | Install missing packages, write files, enable services. `--dry-run`, `--yes`, `--no-prune` |
 | `tend status` | Show what differs between the config and this machine |
 | `tend diff [path...]` | Show content diffs for files `apply` would write |
 | `tend capture` | List installed packages / enabled services not in the config. `--write` appends them to the host file (`--module NAME`: that module); `--packages` / `--services` to limit |
-| `tend add <path...>` | Copy files from `$HOME` or `/etc` into this host's folder, or `--module NAME`. A file that is already managed is updated where it lives |
+| `tend add <path...>` | Copy files from `$HOME` or `/etc` into a module (`--module NAME`; optional when the host uses only one). A file that is already managed is updated where it lives |
 | `tend host [name]` | Show which host this machine is, or set it. Saved per machine; `--unset` goes back to the hostname |
 | `tend push [message]` | `git add -A`, commit (default message if none), push |
 | `tend pull` | `git pull --rebase --autostash` |

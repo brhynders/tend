@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,8 +11,8 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// rawFile is the on-disk shape of both modules/<name>/module.toml and
-// hosts/<host>/host.toml.
+// rawFile is the on-disk shape of both <module>/module.toml and <host>.toml,
+// which sit side by side in the root of the repo.
 type rawFile struct {
 	Modules        []string `toml:"modules"`
 	PackageManager string   `toml:"package_manager"`
@@ -35,23 +34,23 @@ type Config struct {
 	Vars           map[string]string
 	HostPath       string
 	// Layers are the folders that contribute dotfiles/ and etc/: each
-	// module in order, then the host. A later layer's file replaces an
-	// earlier one with the same destination.
+	// module in order. A later module's file replaces an earlier one with
+	// the same destination.
 	Layers []layer
 }
 
 type layer struct {
-	Name string // module name, or "host"
+	Name string // module name
 	Dir  string
 }
 
-func (a *App) hostPath() string { return filepath.Join(a.Dir, "hosts", a.Host, "host.toml") }
+func (a *App) hostPath() string { return filepath.Join(a.Dir, a.Host+".toml") }
 func (a *App) modulePath(name string) string {
-	return filepath.Join(a.Dir, "modules", name, "module.toml")
+	return filepath.Join(a.Dir, name, "module.toml")
 }
 
 // folderNames lists the folders matched by a glob for their config file,
-// e.g. modules/*/module.toml -> the module names.
+// e.g. */module.toml -> the module names.
 func folderNames(pattern string) []string {
 	matches, _ := filepath.Glob(pattern)
 	var names []string
@@ -63,7 +62,13 @@ func folderNames(pattern string) []string {
 }
 
 func (a *App) hostNames() []string {
-	return folderNames(filepath.Join(a.Dir, "hosts", "*", "host.toml"))
+	matches, _ := filepath.Glob(filepath.Join(a.Dir, "*.toml"))
+	var names []string
+	for _, m := range matches {
+		names = append(names, strings.TrimSuffix(filepath.Base(m), ".toml"))
+	}
+	sort.Strings(names)
+	return names
 }
 
 func readTOML(path string) (*rawFile, bool, error) {
@@ -94,10 +99,10 @@ func (a *App) loadConfig() (*Config, error) {
 		return nil, err
 	}
 	if !ok {
-		if _, err := os.Stat(filepath.Join(a.Dir, "hosts")); err != nil {
+		if len(a.hostNames())+len(a.moduleNames()) == 0 {
 			return nil, fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
 		}
-		return nil, fmt.Errorf("no hosts/%s/host.toml in %s: run `tend init` to create it, or pick one with `tend host`", a.Host, a.Dir)
+		return nil, fmt.Errorf("no %s.toml in %s: run `tend init` to create it, or pick one with `tend host`", a.Host, a.Dir)
 	}
 
 	c := &Config{
@@ -150,7 +155,7 @@ func (a *App) loadConfig() (*Config, error) {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%s: no module %q (modules/ has: %s)", from, name, strings.Join(a.moduleNames(), ", "))
+			return fmt.Errorf("%s: no module %q (modules here: %s)", from, name, strings.Join(a.moduleNames(), ", "))
 		}
 		for _, dep := range m.Modules { // what a module builds on comes first
 			if err := load(dep, path); err != nil {
@@ -169,7 +174,6 @@ func (a *App) loadConfig() (*Config, error) {
 	if err := add(host, a.hostPath(), true); err != nil {
 		return nil, err
 	}
-	c.Layers = append(c.Layers, layer{"host", filepath.Dir(a.hostPath())})
 	if c.PackageManager == "" {
 		c.PackageManager = "pacman"
 	}

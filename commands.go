@@ -15,8 +15,9 @@ import (
 
 const sampleModule = `# A module is a reusable group: packages, services and variables here, plus
 # the files in this folder's dotfiles/ (-> $HOME) and etc/ (-> /etc).
-# Hosts switch modules on with  modules = ["base", ...]  in their host.toml.
-# Add more folders next to this one: modules/development/, modules/gaming/, ...
+# Hosts switch modules on with  modules = ["base", ...]  in <hostname>.toml.
+# Add more folders next to this one: development/, gaming/, ... each with a
+# module.toml.
 
 packages = [
     # "git",
@@ -46,7 +47,6 @@ user_services = [
 `
 
 const sampleHost = `# The machine named %q: which modules it uses, plus anything only it needs.
-# Files only this machine should get go in dotfiles/ and etc/ next to this file.
 
 modules = ["base"]
 
@@ -77,10 +77,10 @@ func (a *App) cmdInit() error {
 		}
 	}
 	files := []struct{ path, content string }{
-		{filepath.Join("modules", "base", "module.toml"), sampleModule},
-		{filepath.Join("modules", "base", "dotfiles", ".gitkeep"), ""},
-		{filepath.Join("modules", "base", "etc", ".gitkeep"), ""},
-		{filepath.Join("hosts", a.Host, "host.toml"), fmt.Sprintf(sampleHost, a.Host, pmLine)},
+		{filepath.Join("base", "module.toml"), sampleModule},
+		{filepath.Join("base", "dotfiles", ".gitkeep"), ""},
+		{filepath.Join("base", "etc", ".gitkeep"), ""},
+		{a.Host + ".toml", fmt.Sprintf(sampleHost, a.Host, pmLine)},
 	}
 	for _, f := range files {
 		p := filepath.Join(a.Dir, f.path)
@@ -107,14 +107,15 @@ func (a *App) cmdInit() error {
 		return err
 	}
 	sf.Default = a.Dir
-	if a.hostFrom == "--host" { // an explicit choice at init is worth keeping
-		sf.Repos[a.Dir].Host = a.Host
-	}
 	if err := a.saveState(sf); err != nil {
 		return err
 	}
 	fmt.Printf("\nConfig repo ready in %s\n", a.Dir)
-	fmt.Printf("Next: edit modules/base/module.toml and hosts/%s/host.toml, `tend capture` to see what this machine has, `tend apply` to apply.\n", a.Host)
+	if a.hostFrom == "--host" {
+		// Creating a host file for another machine must not switch this one.
+		fmt.Printf("To make this machine use %s.toml: tend host %s\n", a.Host, a.Host)
+	}
+	fmt.Printf("Next: edit base/module.toml and %s.toml, `tend capture` to see what this machine has, `tend apply` to apply.\n", a.Host)
 	return nil
 }
 
@@ -137,15 +138,15 @@ func (a *App) cmdHost(name string, unset bool) error {
 		}
 		fmt.Printf("Back to the default: host %s (%s)\n", a.Host, a.hostFrom)
 	case name != "":
-		if _, err := os.Stat(filepath.Join(a.Dir, "hosts", name, "host.toml")); err != nil {
-			return fmt.Errorf("no hosts/%s/host.toml (hosts/ has: %s); create it with `tend --host %s init`",
+		if _, err := os.Stat(filepath.Join(a.Dir, name+".toml")); err != nil {
+			return fmt.Errorf("no %s.toml (hosts here: %s); create it with `tend --host %s init`",
 				name, strings.Join(a.hostNames(), ", "), name)
 		}
 		repo.Host = name
 		if err := a.saveState(sf); err != nil {
 			return err
 		}
-		fmt.Printf("This machine now uses hosts/%s/. Run `tend status` to see what that changes.\n", name)
+		fmt.Printf("This machine now uses %s.toml. Run `tend status` to see what that changes.\n", name)
 	default:
 		fmt.Printf("%s  (%s)\n\n", a.Host, a.hostFrom)
 		found := false
@@ -157,7 +158,7 @@ func (a *App) cmdHost(name string, unset bool) error {
 			fmt.Println(mark + n)
 		}
 		if !found {
-			fmt.Printf("\nThere is no hosts/%s/host.toml yet: `tend host NAME` to use one above, or `tend init` to create it.\n", a.Host)
+			fmt.Printf("\nThere is no %s.toml yet: `tend host NAME` to use one above, or `tend init` to create it.\n", a.Host)
 		}
 	}
 	return nil
@@ -682,7 +683,7 @@ func (a *App) cmdCapture(write bool, module string, pkgs, svcs bool) error {
 	if module != "" {
 		target = a.modulePath(module)
 		if _, err := os.Stat(target); err != nil {
-			return fmt.Errorf("no module %q (modules/ has: %s)", module, strings.Join(a.moduleNames(), ", "))
+			return fmt.Errorf("no module %q (modules here: %s)", module, strings.Join(a.moduleNames(), ", "))
 		}
 	}
 	total := 0
@@ -726,13 +727,18 @@ func (a *App) cmdAdd(paths []string, force bool, module string) error {
 	if err != nil {
 		return err
 	}
-	// Where new files go: the named module, else this host's own folder.
-	layerDir := filepath.Dir(a.hostPath())
+	// Where new files go: the named module, or the host's only module.
+	explicit := module != "" // --module decides, even for managed files
+	if explicit {
+		if _, err := os.Stat(a.modulePath(module)); err != nil {
+			return fmt.Errorf("no module %q (modules here: %s)", module, strings.Join(a.moduleNames(), ", "))
+		}
+	} else if len(cfg.Modules) == 1 {
+		module = cfg.Modules[0]
+	}
+	layerDir := ""
 	if module != "" {
 		layerDir = filepath.Dir(a.modulePath(module))
-		if _, err := os.Stat(a.modulePath(module)); err != nil {
-			return fmt.Errorf("no module %q (modules/ has: %s)", module, strings.Join(a.moduleNames(), ", "))
-		}
 	}
 	// A file that is already managed is updated where it lives, so `add`
 	// never creates a second copy that shadows a module's.
@@ -765,7 +771,11 @@ func (a *App) cmdAdd(paths []string, force bool, module string) error {
 				return nil
 			}
 			dst := managed[sys]
-			if dst == "" || module != "" {
+			if dst == "" || explicit {
+				if layerDir == "" {
+					return fmt.Errorf("which module should %s go in? Use --module NAME (this host uses: %s)",
+						sys, strings.Join(cfg.Modules, ", "))
+				}
 				if dst, err = a.repoPathFor(sys, layerDir); err != nil {
 					return err
 				}

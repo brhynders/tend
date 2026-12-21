@@ -29,8 +29,8 @@ Commands:
         --module NAME   with --write: append to that module instead
         --packages      only packages
         --services      only services
-  add <path...>       copy files from $HOME or /etc into this host's folder
-        --module NAME   put them in modules/NAME/ instead
+  add <path...>       copy files from $HOME or /etc into a module's dotfiles/ or etc/
+        --module NAME   which module (needed when the host uses more than one)
         --force         overwrite a repo file even if it contains {{variables}}
   host [name]         show which host this machine is, or set it (saved for this machine)
         --unset         go back to using the machine's hostname
@@ -38,10 +38,10 @@ Commands:
   pull                git pull --rebase
 
 Config directory: --dir, else $TEND_DIR, else the current directory if it has
-a hosts/ folder, else wherever the last init put it, else ~/tend.
+modules, else wherever the last init put it, else ~/tend.
 
 Host: --host, else $TEND_HOST, else the name saved by "tend host NAME", else
-the machine's hostname. It selects hosts/<name>/.
+the machine's hostname. It selects <name>.toml.
 
 apply remembers the packages, services and files it has applied (in
 ~/.local/state/tend/state.json). When one of them is later deleted from the
@@ -56,7 +56,7 @@ are never removed.
 // App holds everything the commands need to know about the environment.
 type App struct {
 	Dir  string // config repository
-	Host string // name used to pick hosts/<Host>/
+	Host string // name used to pick <Host>.toml
 	Home string // destination of dotfiles/
 	Etc  string // destination of etc/
 	User string
@@ -236,7 +236,7 @@ func newApp(dir, host string) (*App, error) {
 	a.dirChosen = a.Dir != ""
 	if a.Dir == "" {
 		a.Dir = filepath.Join(home, "tend")
-		if st, err := os.Stat("hosts"); err == nil && st.IsDir() {
+		if m, _ := filepath.Glob(filepath.Join("*", "module.toml")); len(m) > 0 {
 			a.Dir = "."
 		} else if sf, _, err := a.loadState(); err == nil && sf.Default != "" {
 			a.Dir = sf.Default
@@ -248,7 +248,7 @@ func newApp(dir, host string) (*App, error) {
 	return a, a.resolveHost()
 }
 
-// resolveHost settles which hosts/<name>/ this machine uses, unless
+// resolveHost settles which <name>.toml this machine uses, unless
 // --host or $TEND_HOST already said: the name saved by `tend host` for this
 // repo, else the machine's hostname.
 func (a *App) resolveHost() error {

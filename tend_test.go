@@ -64,11 +64,11 @@ func TestConfigMergeAndFiles(t *testing.T) {
 	write(t, a.modulePath("dev"), "modules = [\"base\", \"dev\"]\npackage_manager = \"dnf\"\npackages = [\"go\"]\n[variables]\ncolor = \"blue\"\n")
 	write(t, a.modulePath("unused"), "packages = [\"steam\"]\n")
 	write(t, a.hostPath(), "modules = [\"dev\"]\npackage_manager = \"apt\"\npackages = [\"vim\", \"htop\"]\n[variables]\nsize = 14\n")
-	write(t, filepath.Join(a.Dir, "modules/base/dotfiles/.config/app/conf"), "from base\n")
-	write(t, filepath.Join(a.Dir, "modules/dev/dotfiles/.config/app/conf"), "size={{size}} color={{color}} host={{hostname}}\n")
-	write(t, filepath.Join(a.Dir, "modules/unused/dotfiles/.steam"), "must not be applied\n")
-	write(t, filepath.Join(a.Dir, "hosts/box/etc/app.conf"), "user={{user}}\n")
-	write(t, filepath.Join(a.Dir, "modules/base/etc/.gitkeep"), "")
+	write(t, filepath.Join(a.Dir, "base/dotfiles/.config/app/conf"), "from base\n")
+	write(t, filepath.Join(a.Dir, "dev/dotfiles/.config/app/conf"), "size={{size}} color={{color}} host={{hostname}}\n")
+	write(t, filepath.Join(a.Dir, "unused/dotfiles/.steam"), "must not be applied\n")
+	write(t, filepath.Join(a.Dir, "base/etc/app.conf"), "user={{user}}\n")
+	write(t, filepath.Join(a.Dir, "base/etc/.gitkeep"), "")
 
 	cfg, err := a.loadConfig()
 	if err != nil {
