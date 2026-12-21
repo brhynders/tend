@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 )
 
 var varRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
@@ -236,24 +234,10 @@ func (it *FileItem) writeDirect() error {
 	return os.Rename(tmp.Name(), it.Dest)
 }
 
-// readMaybeSudo reads a file, going through sudo if we lack permission.
-func readMaybeSudo(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrPermission) && os.Geteuid() != 0 {
-		fmt.Println("  $ sudo cat " + path)
-		cmd := exec.Command("sudo", "cat", path)
-		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
-		return cmd.Output()
+// source says which module a file comes from, for display.
+func (it *FileItem) source() string {
+	if it.Overrides != "" {
+		return it.From + ", replaces " + it.Overrides + "'s"
 	}
-	return data, err
-}
-
-// repoPathFor maps a system path to its place inside a module folder.
-func (a *App) repoPathFor(abs, layerDir string) (string, error) {
-	for _, r := range []struct{ root, name string }{{a.Etc, "etc"}, {a.Home, "dotfiles"}} {
-		if rel, ok := strings.CutPrefix(abs, r.root+string(filepath.Separator)); ok {
-			return filepath.Join(layerDir, r.name, rel), nil
-		}
-	}
-	return "", fmt.Errorf("%s is not under %s or %s", abs, a.Home, a.Etc)
+	return it.From
 }

@@ -121,7 +121,7 @@ func getPkgMgr(name string) (*PkgMgr, error) {
 		return nil, fmt.Errorf("unsupported package_manager %q (supported: %s)", name, strings.Join(names, ", "))
 	}
 	if _, err := exec.LookPath(pm.Install[0]); err != nil {
-		return nil, fmt.Errorf("package manager %q is not installed here; set package_manager in the host file", name)
+		return nil, fmt.Errorf("package manager %q is not installed here; set package_manager in the host's .toml file", name)
 	}
 	return pm, nil
 }
@@ -146,7 +146,6 @@ func (p *PkgMgr) list(cmd []string) (map[string]bool, error) {
 
 type pkgState struct {
 	missing    []string        // wanted, not installed
-	unmanaged  []string        // explicitly installed, not wanted
 	toExplicit []string        // wanted, but only installed as a dependency
 	installed  map[string]bool // everything installed
 }
@@ -172,13 +171,7 @@ func (p *PkgMgr) state(wanted []string) (*pkgState, error) {
 			st.toExplicit = append(st.toExplicit, w)
 		}
 	}
-	for e := range explicit {
-		if !want[e] {
-			st.unmanaged = append(st.unmanaged, e)
-		}
-	}
 	sort.Strings(st.missing)
-	sort.Strings(st.unmanaged)
 	sort.Strings(st.toExplicit)
 	return st, nil
 }
@@ -203,14 +196,11 @@ func unitName(s string) string { return strings.TrimSuffix(s, ".service") }
 // svcPlan is the state of one systemd scope: system units (services) or the
 // current user's units (user_services).
 type svcPlan struct {
-	user    bool
-	key     string // config key: services or user_services
-	wanted  []string
-	enable  []string // wanted, not enabled
-	extra   []string // enabled, not in config
-	rm      []string // tracked, dropped from config, still enabled
-	left    []string // of rm, what could not be disabled
-	skipped string   // why this scope could not be inspected
+	user   bool
+	wanted []string
+	enable []string // wanted, not enabled
+	rm     []string // tracked, dropped from config, still enabled
+	left   []string // of rm, what could not be disabled
 }
 
 func (s *svcPlan) label() string {
@@ -219,9 +209,6 @@ func (s *svcPlan) label() string {
 	}
 	return "service"
 }
-
-// never lists units that are enabled but were never managed.
-func (s *svcPlan) never() []string { return stale(s.extra, s.rm, unitName) }
 
 // change builds an enable/disable command: system units need root, user
 // units must run as the user.
@@ -262,29 +249,4 @@ func servicesToEnable(user bool, wanted []string) []string {
 		}
 	}
 	return out
-}
-
-// unmanagedServices lists enabled units that the config does not mention.
-func unmanagedServices(user bool, wanted []string) ([]string, error) {
-	out, err := output(systemctl(user, "list-unit-files", "--type=service,timer,socket",
-		"--state=enabled", "--no-legend", "--plain")...)
-	if err != nil {
-		return nil, err
-	}
-	want := map[string]bool{}
-	for _, w := range wanted {
-		want[unitName(w)] = true
-	}
-	var res []string
-	for _, l := range strings.Split(out, "\n") {
-		f := strings.Fields(l)
-		if len(f) == 0 || strings.Contains(f[0], "@.") { // skip bare templates
-			continue
-		}
-		if n := unitName(f[0]); !want[n] {
-			res = append(res, n)
-		}
-	}
-	sort.Strings(res)
-	return res, nil
 }

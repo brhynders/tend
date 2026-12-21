@@ -12,11 +12,11 @@ import (
 	"strings"
 )
 
-// RepoState is what tend manages on this machine for one config repo: the
-// packages, services and files that were in the config at the last apply.
-// Anything here that later disappears from the config gets removed.
-type RepoState struct {
-	Host         string   `json:"host,omitempty"` // set by `tend host`
+// State is what tend manages on this machine: the packages, services and
+// files that were in the config at the last run. Anything here that later
+// disappears from the config gets removed.
+type State struct {
+	Version      int      `json:"version"`
 	Packages     []string `json:"packages"`
 	Services     []string `json:"services"`
 	UserServices []string `json:"user_services"`
@@ -24,14 +24,8 @@ type RepoState struct {
 	Dirs         []string `json:"dirs"`  // directories created to hold them
 }
 
-type stateFile struct {
-	Version int                   `json:"version"`
-	Default string                `json:"default,omitempty"` // repo the last init created
-	Repos   map[string]*RepoState `json:"repos"`             // keyed by config directory
-}
-
 // statePath is machine-local on purpose: it describes this system, so it
-// must not travel with the git repo.
+// must not travel with the config repo.
 func (a *App) statePath() string {
 	base := os.Getenv("XDG_STATE_HOME")
 	if base == "" {
@@ -40,37 +34,27 @@ func (a *App) statePath() string {
 	return filepath.Join(base, "tend", "state.json")
 }
 
-func (a *App) loadState() (*stateFile, *RepoState, error) {
-	sf := &stateFile{Version: 1, Repos: map[string]*RepoState{}}
+func (a *App) loadState() (*State, error) {
+	st := &State{}
 	data, err := os.ReadFile(a.statePath())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, err
+	if errors.Is(err, fs.ErrNotExist) {
+		return st, nil
 	}
-	if err == nil {
-		if err := json.Unmarshal(data, sf); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", a.statePath(), err)
-		}
-		if sf.Repos == nil {
-			sf.Repos = map[string]*RepoState{}
-		}
+	if err != nil {
+		return nil, err
 	}
-	repo := sf.Repos[a.Dir]
-	if repo == nil {
-		repo = &RepoState{}
-		sf.Repos[a.Dir] = repo
+	if err := json.Unmarshal(data, st); err != nil {
+		return nil, fmt.Errorf("%s: %w", a.statePath(), err)
 	}
-	return sf, repo, nil
+	return st, nil
 }
 
-func (a *App) saveState(sf *stateFile) error {
-	for _, r := range sf.Repos {
-		sort.Strings(r.Packages)
-		sort.Strings(r.Services)
-		sort.Strings(r.UserServices)
-		sort.Strings(r.Files)
-		sort.Strings(r.Dirs)
+func (a *App) saveState(st *State) error {
+	st.Version = 1
+	for _, l := range []*[]string{&st.Packages, &st.Services, &st.UserServices, &st.Files, &st.Dirs} {
+		sort.Strings(*l)
 	}
-	data, err := json.MarshalIndent(sf, "", "  ")
+	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}

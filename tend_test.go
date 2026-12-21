@@ -7,30 +7,6 @@ import (
 	"testing"
 )
 
-func TestAppendToArray(t *testing.T) {
-	cases := []struct{ name, src, want string }{
-		{"missing key, no tables", "x = 1\n", "x = 1\npackages = [\n    \"a\",\n    \"b\",\n]\n"},
-		{"missing key, before table", "[variables]\nk = \"v\"\n", "packages = [\n    \"a\",\n    \"b\",\n]\n\n[variables]\nk = \"v\"\n"},
-		{"empty single line", "packages = []\n", "packages = [\n    \"a\",\n    \"b\",\n]\n"},
-		{"single line", `packages = ["x"]`, `packages = ["x", "a", "b"]`},
-		{"single line trailing comma", `packages = ["x", ]`, `packages = ["x",  "a", "b"]`},
-		{"multiline", "packages = [\n  \"x\",\n]\n", "packages = [\n  \"x\",\n  \"a\",\n  \"b\",\n]\n"},
-		{"multiline no trailing comma, comment with bracket",
-			"packages = [\n\t'x' # tricky ] , \"\n]\n[variables]\n",
-			"packages = [\n\t'x', # tricky ] , \"\n\t\"a\",\n\t\"b\",\n]\n[variables]\n"},
-		{"multiline only comments", "packages = [\n    # \"git\",\n]\n", "packages = [\n    # \"git\",\n    \"a\",\n    \"b\",\n]\n"},
-		{"key in table is not top level", "[variables]\npackages = [\"no\"]\n", "packages = [\n    \"a\",\n    \"b\",\n]\n\n[variables]\npackages = [\"no\"]\n"},
-	}
-	for _, c := range cases {
-		got, err := appendToArray(c.src, "packages", []string{"a", "b"})
-		if err != nil {
-			t.Errorf("%s: %v", c.name, err)
-		} else if got != c.want {
-			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
-		}
-	}
-}
-
 func TestRender(t *testing.T) {
 	vars := map[string]string{"size": "14", "hostname": "box"}
 	out, unknown := render([]byte("a {{size}} b {{ hostname }} c {{ .Go }} d {{nope}} {{nope}}"), vars)
@@ -125,25 +101,21 @@ func TestStateAndStale(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	a := &App{Dir: filepath.Join(tmp, "repo"), Home: tmp}
-	sf, repo, err := a.loadState()
-	if err != nil || len(repo.Packages) != 0 {
-		t.Fatalf("fresh state: %v %v", repo, err)
+	st, err := a.loadState()
+	if err != nil || len(st.Packages) != 0 {
+		t.Fatalf("fresh state: %v %v", st, err)
 	}
-	repo.Packages = []string{"b", "a"}
-	repo.Services = []string{"sshd.service", "cups"}
-	if err := a.saveState(sf); err != nil {
+	st.Packages = []string{"b", "a"}
+	st.Services = []string{"sshd.service", "cups"}
+	if err := a.saveState(st); err != nil {
 		t.Fatal(err)
 	}
-	_, repo, err = a.loadState()
-	if err != nil || strings.Join(repo.Packages, ",") != "a,b" {
-		t.Fatalf("reloaded: %v %v", repo, err)
+	st, err = a.loadState()
+	if err != nil || strings.Join(st.Packages, ",") != "a,b" {
+		t.Fatalf("reloaded: %v %v", st, err)
 	}
-	if got := stale(repo.Services, []string{"sshd"}, unitName); len(got) != 1 || got[0] != "cups" {
+	if got := stale(st.Services, []string{"sshd"}, unitName); len(got) != 1 || got[0] != "cups" {
 		t.Errorf("stale services = %v", got)
-	}
-	other := &App{Dir: filepath.Join(tmp, "other"), Home: tmp}
-	if _, r, _ := other.loadState(); len(r.Packages) != 0 {
-		t.Errorf("state leaked between repos: %v", r)
 	}
 }
 
@@ -227,10 +199,14 @@ func TestDirTracking(t *testing.T) {
 func TestMissingModuleAndHost(t *testing.T) {
 	tmp := t.TempDir()
 	a := &App{Dir: tmp, Host: "box", Home: tmp}
-	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "tend init") {
+	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "no tend config") {
 		t.Errorf("empty dir: %v", err)
 	}
 	write(t, a.modulePath("base"), "")
+	write(t, filepath.Join(tmp, "laptop.toml"), "")
+	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "hosts there: laptop") {
+		t.Errorf("unknown host should list the others: %v", err)
+	}
 	write(t, a.hostPath(), "modules = [\"base\", \"gaming\"]\n")
 	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), `no module "gaming"`) || !strings.Contains(err.Error(), "base") {
 		t.Errorf("missing module: %v", err)
@@ -238,5 +214,9 @@ func TestMissingModuleAndHost(t *testing.T) {
 	write(t, a.hostPath(), "modules = [\"../x\"]\n")
 	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "invalid module name") {
 		t.Errorf("bad name: %v", err)
+	}
+	a.Host = "../etc/passwd"
+	if _, err := a.loadConfig(); err == nil || !strings.Contains(err.Error(), "invalid host name") {
+		t.Errorf("bad host: %v", err)
 	}
 }

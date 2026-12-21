@@ -32,7 +32,6 @@ type Config struct {
 	Services       []string
 	UserServices   []string
 	Vars           map[string]string
-	HostPath       string
 	// Layers are the folders that contribute dotfiles/ and etc/: each
 	// module in order. A later module's file replaces an earlier one with
 	// the same destination.
@@ -94,30 +93,26 @@ func (a *App) moduleNames() []string {
 }
 
 func (a *App) loadConfig() (*Config, error) {
-	if a.Host == "" {
-		if len(a.moduleNames()) == 0 {
-			return nil, fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
-		}
-		hint := ""
-		if names := a.hostNames(); len(names) > 0 {
-			hint = " (hosts here: " + strings.Join(names, ", ") + ")"
-		}
-		return nil, fmt.Errorf("this machine has no host set: run `tend host NAME`%s", hint)
+	if strings.ContainsAny(a.Host, `/\\`) || strings.HasPrefix(a.Host, ".") {
+		return nil, usageError{fmt.Sprintf("invalid host name %q", a.Host)}
 	}
 	host, ok, err := readTOML(a.hostPath())
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		if len(a.hostNames())+len(a.moduleNames()) == 0 {
-			return nil, fmt.Errorf("no tend repo in %s (run `tend init`, or point --dir / $TEND_DIR at yours)", a.Dir)
+		names := a.hostNames()
+		if len(names)+len(a.moduleNames()) == 0 {
+			return nil, fmt.Errorf("no tend config in %s: create a module folder with a module.toml and a <host>.toml there", a.Dir)
 		}
-		return nil, fmt.Errorf("no %s.toml in %s: `tend host %s` creates it, or pick another host", a.Host, a.Dir, a.Host)
+		if len(names) == 0 {
+			return nil, fmt.Errorf("no %s.toml in %s, and no other host files there yet", a.Host, a.Dir)
+		}
+		return nil, fmt.Errorf("no %s.toml in %s (hosts there: %s)", a.Host, a.Dir, strings.Join(names, ", "))
 	}
 
 	c := &Config{
-		Vars:     map[string]string{"hostname": a.Host, "user": a.User, "home": a.Home},
-		HostPath: a.hostPath(),
+		Vars: map[string]string{"hostname": a.Host, "user": a.User, "home": a.Home},
 	}
 	var required []string
 	seen := map[string]bool{}
